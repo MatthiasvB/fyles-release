@@ -25,7 +25,8 @@ Behaviours are composed using `#[derive(NetworkBehaviour)]` (Composite pattern):
 CoreBehaviour
 ├── FilerequestBehaviour       ← chunked file transfer protocol
 ├── SelfContactInviteBehaviour ← device-joining handshake
-├── ContactShareBehaviour      ← contact exchange protocol
+├── ContactShareBehaviour      ← contact exchange, the code alone (v1)
+├── ContactShareV2Behaviour    ← contact exchange, the code and the scanner's contact (v2)
 └── SessionEstablishmentBehaviour ← cryptographic session negotiation
 
 LocalNetworkBehaviour
@@ -57,6 +58,16 @@ Phones are rarely used as servers, and on iOS, which only runs the app while it 
 warm-up would delay nearly every use. Every node starts as a Kademlia client and
 needs several successful probes before it serves the DHT.
 
+The internet node needs DNS only for hostnames: the `/dnsaddr/` bootnodes, and bootnodes the user
+gives as hostnames. DHT records, contacts and relays carry IP addresses. It resolves them through
+the fork's `SystemResolver` (`with_system_dns` in `p2p_internet/src/event_loop.rs`), which follows
+the system's DNS configuration as it changes, so a node that switches networks resolves through the
+new network's server. Android 10 and later answer through the system resolver itself, which also
+covers Private DNS and VPNs. Elsewhere the configuration is read again at each lookup. Building the
+swarm never needs a DNS server, and a lookup without one fails until a server appears. Android 8 and
+9 have no system resolver an app can call, so lookups fail there
+([Accepted Inconsistencies](accepted-inconsistencies.md)).
+
 ### Protocol Versions
 
 Each request-response behaviour is registered under a versioned protocol string such as
@@ -68,6 +79,14 @@ both.
 
 The version number is therefore a signal to humans about the size of the change, not something libp2p
 acts on.
+
+Contact share runs two versions side by side ([ADR 0017](adr/0017-share-code-carries-the-scanner-back.md)).
+`/fyles/contact-invite/0.1.0` carries the code alone, and `/fyles/contact-invite/0.2.0` carries the
+code and, where the scanner chose to send it, its signed contact for the sharer to add back. The
+scanner sends v2 first. On `UnsupportedProtocols` it sends the code alone on v1 at once. The sharer
+serves both and answers each live code once. Before redeeming, the scanner probes the sharer
+(`NetworkNode::probe_peer`): it is reachable if the node is connected to it or a dial succeeds
+within 3 seconds. The app asks the scanner only then.
 
 The request-response codec is CBOR through serde, and serde writes a plain `Vec<u8>` as an array of
 integers, nearly two bytes per byte for encrypted data. Every byte field that crosses these protocols,
@@ -268,7 +287,9 @@ the expired-session cache that retiring a session keeps. Through that copy the r
 still accept the sharer's requests on the old session, unauthenticated. Without it, the sharer's
 next request is answered `MissingSession`, and the sharer establishes a new session and sends again,
 as after a peer that crashed. The new session authenticates whatever each side knows by then.
-Contacts added by QR code or synced from an owned device come with no peer, which leaves those
+When the sharer accepts the scanner's contact that came with the code, it discards its session with
+the scanner the same way. The scanner has usually discarded its copy already, so this matters only
+when it has not, for example because storing the sharer failed. Contacts added by QR code or synced from an owned device come with no peer, which leaves those
 cases open ([Accepted Inconsistencies](accepted-inconsistencies.md)).
 
 See [Security & Cryptography](security.md) for details.

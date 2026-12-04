@@ -8,7 +8,7 @@ use crate::utils::W;
 use async_trait::async_trait;
 use crypto::session::Session;
 use fyles_core::core::brain::types::{
-    ContactShareChallenge, PubkeyFetchRequest, SelfContactInviteChallenge,
+    ContactShareChallenge, ContactShareRedemption, PubkeyFetchRequest, SelfContactInviteChallenge,
 };
 use fyles_core::core::domain_models::ContactId;
 use fyles_core::core::sync::SyncRequest;
@@ -211,7 +211,7 @@ impl<T: FileTracker, S: LocalNetworkSwarm> RequestRegistry<ContactShareChallenge
         request_id: Self::RequestId,
         node_id: Self::NodeId,
     ) -> Self::ExternalRequestId {
-        self.filerequest_request_registry
+        self.contact_invite_challenge_request_registry
             .register_request_id(request_id, node_id)
             .await
     }
@@ -282,6 +282,97 @@ impl<T: FileTracker, S: LocalNetworkSwarm> RequestRegistry<ContactShareChallenge
         request_id: &Self::RequestId,
     ) -> Option<Self::ExternalRequestId> {
         self.contact_invite_challenge_request_registry
+            .get_external_request_id(request_id)
+            .await
+    }
+}
+
+#[async_trait]
+impl<T: FileTracker, S: LocalNetworkSwarm> RequestRegistry<ContactShareRedemption>
+    for RefCountEventLoopData<T, S>
+{
+    type RequestId = OutboundRequestId;
+    type Session = W<Arc<Session>>;
+    type ContactId = ContactId;
+    type ExternalRequestId = usize;
+    type NodeId = PeerId;
+
+    async fn register_request_id(
+        &self,
+        request_id: Self::RequestId,
+        node_id: Self::NodeId,
+    ) -> Self::ExternalRequestId {
+        self.contact_share_v2_request_registry
+            .register_request_id(request_id, node_id)
+            .await
+    }
+
+    async fn register_request(
+        &self,
+        session: Self::Session,
+        id: Self::RequestId,
+        node_id: Self::NodeId,
+        contact_id: Option<Self::ContactId>,
+        request: ContactShareRedemption,
+        idempotent: bool,
+    ) -> Self::ExternalRequestId {
+        self.contact_share_v2_request_registry
+            .register_request(session, id, node_id, contact_id, request, idempotent)
+            .await
+    }
+
+    async fn remove_request(
+        &self,
+        id: Self::RequestId,
+    ) -> Option<RemovedRequest<Self::ExternalRequestId, ContactShareRedemption>> {
+        self.contact_share_v2_request_registry
+            .remove_request(id)
+            .await
+    }
+
+    async fn get_request_for_resend(
+        &self,
+        id: Self::RequestId,
+    ) -> Option<RequestForResend<ContactShareRedemption, Self::ContactId>> {
+        self.contact_share_v2_request_registry
+            .get_request_for_resend(id)
+            .await
+    }
+
+    async fn get_request_for_resend_after_session_error(
+        &self,
+        current_session: Option<Self::Session>,
+        id: Self::RequestId,
+    ) -> Option<RequestForResendAfterSessionError<ContactShareRedemption, Self::ContactId>> {
+        self.contact_share_v2_request_registry
+            .get_request_for_resend_after_session_error(current_session, id)
+            .await
+    }
+
+    async fn check_request_metadata(
+        &self,
+        request_id: &Self::RequestId,
+    ) -> Option<(usize, Self::ExternalRequestId)> {
+        self.contact_share_v2_request_registry
+            .check_request_metadata(request_id)
+            .await
+    }
+
+    async fn update_request_id(
+        &self,
+        old_request_id: &Self::RequestId,
+        new_request_id: Self::RequestId,
+    ) -> Result<Self::ExternalRequestId, ()> {
+        self.contact_share_v2_request_registry
+            .update_request_id(old_request_id, new_request_id)
+            .await
+    }
+
+    async fn get_external_request_id(
+        &self,
+        request_id: &Self::RequestId,
+    ) -> Option<Self::ExternalRequestId> {
+        self.contact_share_v2_request_registry
             .get_external_request_id(request_id)
             .await
     }

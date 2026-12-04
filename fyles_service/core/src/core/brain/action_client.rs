@@ -8,7 +8,8 @@ use std::collections::HashMap;
 
 use crate::core::{
     brain::types::{
-        ContactRegistration, ContactShareChallenge, SelfContactInviteChallenge, SignedContactShare,
+        ContactRegistration, ContactShareChallenge, ContactShareOfferAcceptance,
+        ContactShareRedemptionRequest, SelfContactInviteChallenge, SignedContactShare,
     },
     domain_models::{
         Contact, ContactId, CreateFilerequest, CreatePendingFiles, CreateRemoteFilerequest,
@@ -86,6 +87,7 @@ pub enum ClientAction {
     GetSelfContactDisplay(BrainRequest<(), FilerequestResult<DisplayContact>>),
     SharePublicSelfContact(BrainRequest<(), FilerequestResult<SignedContactShare>>),
     RegisterContact(BrainRequest<ContactRegistration, FilerequestResult<()>>),
+    AcceptContactShareOffer(BrainRequest<ContactShareOfferAcceptance, FilerequestResult<()>>),
     DecodeSignedContact(BrainRequest<SignedContactShare, Option<DisplayContact>>),
 
     RegisterSelfContactInviteChallenge(BrainRequest<(), SelfContactInviteChallenge>),
@@ -94,7 +96,8 @@ pub enum ClientAction {
 
     RegisterContactShareChallenge(BrainRequest<(), ContactShareChallenge>),
     UnregisterContactShareChallenge(BrainRequest<ContactShareChallenge, ()>),
-    UseContactShareChallenge(BrainRequest<(ContactShareChallenge, PeerIdWrapper), ()>),
+    UseContactShareChallenge(BrainRequest<ContactShareRedemptionRequest, ()>),
+    ProbePeer(BrainRequest<PeerIdWrapper, bool>),
 
     RenameThisDevice(BrainRequest<GivenName, FilerequestResult<()>>),
     RemoveOwnedDevice(BrainRequest<PeerIdWrapper, FilerequestResult<()>>),

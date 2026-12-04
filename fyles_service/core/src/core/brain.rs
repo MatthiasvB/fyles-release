@@ -469,11 +469,15 @@ mod test {
         SWEEP_JITTER_FRACTION,
     };
     use crate::core::brain::error::FilerequestError;
-    use crate::core::brain::types::{ContactRegistration, SignedContactShare};
+    use crate::core::brain::types::{
+        ContactRegistration, ContactShareChallenge, ContactShareOffer, ContactShareOfferAcceptance,
+        ContactShareRedemptionReceived, ContactShareRedemptionRequest, SignedContactShare,
+    };
     use crate::core::db::test::setup_test_db;
     use crate::core::listen::{ListenFailure, ListenPort, ListenReport, PortSetBy, TemporaryPort};
     use crate::core::sync;
     use crate::library::util::epoch::unix_epoch_millis;
+    use crate::library::wire::api::{ContactShareCodeRedeemed, server_message};
     use crate::{
         core::{
             api_server::MockRunnableFilerequestServer,
@@ -1684,5 +1688,167 @@ mod test {
 
         assert!(node.listen_calls().is_empty());
         assert_eq!(brain.listen_status().await, None);
+    }
+
+    async fn ask<T, U>(
+        sender: &mpsc::Sender<BrainAction>,
+        request: T,
+        action: fn(BrainRequest<T, U>) -> BrainAction,
+    ) -> U {
+        let (request, response) = BrainRequest::with_receiver(request);
+        sender.send(action(request)).await.unwrap();
+        response.await.unwrap()
+    }
+
+    async fn issue_share_code(sender: &mpsc::Sender<BrainAction>) -> ContactShareChallenge {
+        ask(sender, (), |r| {
+            BrainAction::Client(ClientAction::RegisterContactShareChallenge(r))
+        })
+        .await
+    }
+
+    async fn redeem_share_code(
+        sender: &mpsc::Sender<BrainAction>,
+        code: ContactShareChallenge,
+        peer: PeerIdWrapper,
+        scanner: Option<SignedContactShare>,
+    ) -> Option<SignedContactShare> {
+        let redemption = ContactShareRedemptionReceived {
+            code,
+            peer,
+            scanner,
+        };
+        ask(sender, redemption, |r| {
+            BrainAction::NetworkNode(NetworkNodeAction::ValidateContactShareChallenge(r))
+        })
+        .await
+    }
+
+    async fn next_redemption(
+        pushes: &mut mpsc::Receiver<ServerMessage>,
+    ) -> ContactShareCodeRedeemed {
+        loop {
+            let push = pushes.recv().await.expect("the brain to keep pushing");
+            if let Some(server_message::Message::ContactShareCodeRedeemed(redeemed)) = push.message
+            {
+                return redeemed;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_redeemed_share_code_is_spent_and_offers_the_scanner_back() {
+        let (_brain, sender, _node, _shutdown, mut pushes, _host, _plugin) =
+            setup_brain_watching_pushes().await;
+        let code = issue_share_code(&sender).await;
+        let scanner = SignedContactShare::for_test();
+        let peer = PeerIdWrapper::for_test();
+
+        let answer = redeem_share_code(&sender, code.clone(), peer.clone(), Some(scanner)).await;
+        assert!(
+            answer.is_some(),
+            "a live code should be answered with our contact"
+        );
+        let redeemed = next_redemption(&mut pushes).await;
+        assert_eq!(redeemed.code, code.0);
+        let offer = redeemed.offer.expect("a new scanner to be offered back");
+        assert_eq!(offer.peer_id, peer.0);
+
+        let again = redeem_share_code(&sender, code, peer, None).await;
+        assert!(again.is_none(), "a spent code must not be answered");
+    }
+
+    #[tokio::test]
+    async fn only_a_new_scanner_whose_contact_verifies_is_offered_back() {
+        let (_brain, sender, _node, _shutdown, mut pushes, _host, _plugin) =
+            setup_brain_watching_pushes().await;
+        let known = SignedContactShare::for_test();
+        ask(&sender, known.clone().into(), |r| {
+            BrainAction::Client(ClientAction::RegisterContact(r))
+        })
+        .await
+        .unwrap();
+        let forged =
+            SignedContactShare::forged_for_test(SignedContactShare::for_test().verify().unwrap());
+
+        for scanner in [None, Some(forged), Some(known)] {
+            let code = issue_share_code(&sender).await;
+            redeem_share_code(&sender, code, PeerIdWrapper::for_test(), scanner)
+                .await
+                .expect("a live code to be answered");
+            assert!(next_redemption(&mut pushes).await.offer.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn accepting_an_offer_stores_the_scanner_and_discards_its_session() {
+        let (brain, sender, node, _shutdown) = setup_brain_with_node().await;
+        let share = SignedContactShare::for_test();
+        let id = share.contact_unverified().id();
+        let peer = PeerIdWrapper::for_test();
+        let acceptance = ContactShareOfferAcceptance {
+            offer: ContactShareOffer {
+                share,
+                peer: peer.clone(),
+            },
+            user_edited_name: Some("Met at the café".into()),
+        };
+
+        ask(&sender, acceptance, |r| {
+            BrainAction::Client(ClientAction::AcceptContactShareOffer(r))
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            brain.db.get_contact(&id).await.unwrap().name,
+            "Met at the café"
+        );
+        assert_eq!(node.discarded_sessions(), vec![peer]);
+    }
+
+    #[tokio::test]
+    async fn redeeming_a_share_code_offers_our_own_contact() {
+        let (brain, sender, node, _shutdown) = setup_brain_with_node().await;
+        let code = ContactShareChallenge(vec![7; 32]);
+        let peer = PeerIdWrapper::for_test();
+
+        let redemption = ContactShareRedemptionRequest {
+            code: code.clone(),
+            peer: peer.clone(),
+            share_own_contact: true,
+        };
+        ask(&sender, redemption, |r| {
+            BrainAction::Client(ClientAction::UseContactShareChallenge(r))
+        })
+        .await;
+
+        let [(sent_code, own_share, sent_to)] =
+            node.contact_share_redemptions().try_into().unwrap();
+        assert_eq!(sent_code, code);
+        assert_eq!(sent_to, peer);
+        let own = own_share
+            .expect("our contact to travel with the code")
+            .verify()
+            .unwrap();
+        assert_eq!(own.id(), brain.db.get_self_contact().await.unwrap().id());
+    }
+
+    #[tokio::test]
+    async fn a_scanner_that_keeps_its_contact_sends_the_code_alone() {
+        let (_brain, sender, node, _shutdown) = setup_brain_with_node().await;
+        let redemption = ContactShareRedemptionRequest {
+            code: ContactShareChallenge(vec![7; 32]),
+            peer: PeerIdWrapper::for_test(),
+            share_own_contact: false,
+        };
+
+        ask(&sender, redemption, |r| {
+            BrainAction::Client(ClientAction::UseContactShareChallenge(r))
+        })
+        .await;
+
+        let [(_, own_share, _)] = node.contact_share_redemptions().try_into().unwrap();
+        assert!(own_share.is_none());
     }
 }

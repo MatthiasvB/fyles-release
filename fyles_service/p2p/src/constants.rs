@@ -43,6 +43,9 @@ pub const STALL_ERROR_AFTER: Duration = Duration::from_secs(60);
 pub const SOURCE_FILE_TIMESTAMP_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 pub const FILE_PUSH_V2_PROTOCOL: &str = "/file-push/0.3.0";
+pub const CONTACT_SHARE_V2_PROTOCOL: &str = "/fyles/contact-invite/0.2.0";
+
+pub const PEER_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 pub const FILE_DATA_PROTOCOL: &str = "/fyles/file-data/0.1.0";
 
 /// Upper bound on how often a receiver reports progress, and so on the sender's database writes.

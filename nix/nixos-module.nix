@@ -93,7 +93,6 @@ in
         description = "Fyles daemon";
         wantedBy = [ "default.target" ];
         serviceConfig = {
-          ExecStartPre = "${cfg.package}/libexec/fyles/wait-for-dns";
           ExecStart = startForUser;
           Restart = "on-failure";
           RestartSec = 5;

@@ -7,7 +7,9 @@ use crypto::ContactKeys;
 #[cfg(feature = "debug-server")]
 use erased_serde::Serialize;
 use fyles_core::core::brain::action::BrainAction;
-use fyles_core::core::brain::types::{ContactShareChallenge, SelfContactInviteChallenge};
+use fyles_core::core::brain::types::{
+    ContactShareChallenge, SelfContactInviteChallenge, SignedContactShare,
+};
 use fyles_core::library::util::error_handling::{AutoMapError, ToArcedDynError};
 use fyles_core::library::util::util::TimeoutLock;
 use libp2p::identity::Keypair;
@@ -351,11 +353,13 @@ impl<T: FileTracker + 'static, S: LocalNetworkSwarm + 'static> NetworkNode for P
     async fn use_contact_share_challenge(
         &self,
         share_code: ContactShareChallenge,
+        own_share: Option<SignedContactShare>,
         peer_id: PeerIdWrapper,
     ) -> () {
-        info!("Client: Using self contact invite");
+        info!("Client: Using contact share code");
         let command = DataCommand::UseContactShareChallenge {
             share_code,
+            own_share,
             peer_id,
         };
         self.command_sender
@@ -381,6 +385,15 @@ impl<T: FileTracker + 'static, S: LocalNetworkSwarm + 'static> NetworkNode for P
             .send(command.into())
             .await
             .expect("Command receiver not to be dropped.");
+    }
+
+    async fn probe_peer(&self, peer_id: PeerIdWrapper) -> bool {
+        let (reply, reachable) = oneshot::channel();
+        self.command_sender
+            .send(DataCommand::ProbePeer { peer_id, reply }.into())
+            .await
+            .expect("Command receiver not to be dropped.");
+        reachable.await.unwrap_or(false)
     }
 
     async fn discard_session(&self, peer_id: PeerIdWrapper) {
@@ -469,6 +482,24 @@ mod test {
             keypair.public().to_peer_id().to_base58(),
             restored_keypair.public().to_peer_id().to_base58()
         );
+    }
+
+    /// A node's keypair is stored in this encoding, written by libp2p-identity 0.2. Every later
+    /// version must read it to the same PeerId, or existing devices would appear as new peers.
+    #[test]
+    fn a_stored_keypair_keeps_its_peer_id() {
+        let stored = "080112400707070707070707070707070707070707070707070707070707070707070707\
+                      ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
+        let stored: Vec<u8> = (0..stored.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&stored[i..i + 2], 16).unwrap())
+            .collect();
+        let keypair = identity::Keypair::from_protobuf_encoding(&stored).unwrap();
+        assert_eq!(
+            keypair.public().to_peer_id().to_base58(),
+            "12D3KooWRawPbxPtP1eZaJpumGnyWX2DcUyd3RQnydr3eAto4Az7"
+        );
+        assert_eq!(keypair.to_protobuf_encoding().unwrap(), stored);
     }
 
     #[test]

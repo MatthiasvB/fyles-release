@@ -4,7 +4,7 @@ use std::fmt::Debug;
 use thiserror::Error;
 use tokio::sync::{Mutex, oneshot};
 
-use crate::core::domain_models::{Contact, ContactId, FylesId};
+use crate::core::domain_models::{Contact, ContactId, FylesId, PeerIdWrapper};
 
 use super::error::FilerequestError;
 use crypto::signed::{SignError, SignatureVerificationError, Signed};
@@ -62,6 +62,39 @@ impl From<ByteChallenge> for ContactShareChallenge {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignedContactShare(Signed<Contact>);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContactShareRedemption {
+    pub code: ContactShareChallenge,
+    /// The scanner's own contact, for the sharer to add back, where the scanner chose to send it.
+    pub scanner: Option<SignedContactShare>,
+}
+
+#[derive(Debug)]
+pub struct ContactShareRedemptionRequest {
+    pub code: ContactShareChallenge,
+    pub peer: PeerIdWrapper,
+    pub share_own_contact: bool,
+}
+
+#[derive(Debug)]
+pub struct ContactShareRedemptionReceived {
+    pub code: ContactShareChallenge,
+    pub peer: PeerIdWrapper,
+    pub scanner: Option<SignedContactShare>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ContactShareOffer {
+    pub share: SignedContactShare,
+    pub peer: PeerIdWrapper,
+}
+
+#[derive(Debug)]
+pub struct ContactShareOfferAcceptance {
+    pub offer: ContactShareOffer,
+    pub user_edited_name: Option<String>,
+}
 
 impl Contact {
     pub fn sign(

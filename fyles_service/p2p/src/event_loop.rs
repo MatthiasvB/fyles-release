@@ -2,8 +2,8 @@ use async_trait::async_trait;
 use crypto::session::Session as CryptoSession;
 use crypto::{ContactKeys, DeSerCryptError, SerCryptError};
 use fyles_core::core::brain::types::{
-    ContactShareChallenge, PubkeyFetchRequest, PubkeyFetchResponse, SelfContactInviteChallenge,
-    SignedContactShare,
+    ContactShareChallenge, ContactShareRedemption, PubkeyFetchRequest, PubkeyFetchResponse,
+    SelfContactInviteChallenge, SignedContactShare,
 };
 use fyles_core::core::sync::{SyncRequest, SyncResponse};
 use libp2p::{Swarm, TransportError, identity::Keypair, noise, swarm::DialError, tcp, yamux};
@@ -45,9 +45,10 @@ use fyles_core::{
 pub use crate::{
     SwarmFactory,
     behaviour::{
-        ContactShareBehaviour, FilerequestBehaviour, FilerequestV2Behaviour, LocalNetworkBehaviour,
-        LocalNetworkBehaviourEvent, PubkeyFetchBehaviour, SelfContactInviteBehaviour,
-        SessionErrorResponse, SessionEstablishmentBehaviour, SyncBehaviour,
+        ContactShareBehaviour, ContactShareV2Behaviour, FilerequestBehaviour,
+        FilerequestV2Behaviour, LocalNetworkBehaviour, LocalNetworkBehaviourEvent,
+        PubkeyFetchBehaviour, SelfContactInviteBehaviour, SessionErrorResponse,
+        SessionEstablishmentBehaviour, SyncBehaviour,
     },
     event_loop::{
         filerequest::file_tracker::{CoreFileTracker, FileTracker},
@@ -66,7 +67,7 @@ pub use crate::{
 };
 
 use super::command::{DataCommand, LoopCommand, P2pCommand};
-use crate::constants::{BRAIN_READY_POLL_INTERVAL, REQUEST_TIMEOUT};
+use crate::constants::{BRAIN_READY_POLL_INTERVAL, PEER_PROBE_TIMEOUT, REQUEST_TIMEOUT};
 use crate::event_loop::filerequest::file_tracker::new_core_file_tracker;
 use crate::event_loop::filerequest::receive_manager::FilerequestReceiver;
 use crate::event_loop::filerequest::stream_receiver::spawn_file_stream_acceptor;
@@ -84,6 +85,7 @@ use crate::send_receive_traits::session_send_receive::{
 use crate::types::{FileRequest, FileRequestV2};
 use futures::StreamExt;
 use fyles_core::core::domain_models::{PeerIdWrapper, SelfContact};
+use tokio::time::timeout;
 
 pub mod filerequest;
 mod handle_behavior_event;
@@ -242,6 +244,8 @@ pub trait LocalNetworkSwarm {
 
     fn get_contact_share_behaviour(&mut self) -> &mut ContactShareBehaviour;
 
+    fn get_contact_share_v2_behaviour(&mut self) -> &mut ContactShareV2Behaviour;
+
     fn get_session_establishment_behaviour(&mut self) -> &mut SessionEstablishmentBehaviour;
 
     fn get_sync_behaviour(&mut self) -> &mut SyncBehaviour;
@@ -300,6 +304,10 @@ impl LocalNetworkSwarm for Swarm<LocalNetworkBehaviour> {
 
     fn get_contact_share_behaviour(&mut self) -> &mut ContactShareBehaviour {
         &mut self.behaviour_mut().core.contact_share
+    }
+
+    fn get_contact_share_v2_behaviour(&mut self) -> &mut ContactShareV2Behaviour {
+        &mut self.behaviour_mut().core.contact_share_v2
     }
 
     fn get_session_establishment_behaviour(&mut self) -> &mut SessionEstablishmentBehaviour {
@@ -364,6 +372,10 @@ impl<T: FileTracker> LocalNetworkSwarm for LocalEventLoop<T> {
         self.swarm.get_contact_share_behaviour()
     }
 
+    fn get_contact_share_v2_behaviour(&mut self) -> &mut ContactShareV2Behaviour {
+        self.swarm.get_contact_share_v2_behaviour()
+    }
+
     fn get_session_establishment_behaviour(&mut self) -> &mut SessionEstablishmentBehaviour {
         self.swarm.get_session_establishment_behaviour()
     }
@@ -388,10 +400,11 @@ pub struct EventLoopData<T: FileTracker, S: LocalNetworkSwarm = Swarm<LocalNetwo
     /// Cancelled before the brain is torn down, so unsolicited work started by the loop is dropped
     /// rather than left to send into a receiver that has gone away.
     pub shutdown: CancellationToken,
-    // not sure if this is needed
     #[allow(clippy::type_complexity)]
     pub pending_dial:
         Mutex<HashMap<PeerId, oneshot::Sender<Result<(), Arc<dyn Error + Send + Sync>>>>>,
+    /// Sharers whose redemption fell back to v1, which dropped the contact we meant to send.
+    pub own_contact_dropped_for: Mutex<HashSet<PeerId>>,
     pub file_tracker: T,
     pub inner_event_sender: EventLoopSender<S>,
     pub session_manager: SessionManager<PeerId, ContactId, S>,
@@ -426,6 +439,15 @@ pub struct EventLoopData<T: FileTracker, S: LocalNetworkSwarm = Swarm<LocalNetwo
         OutboundRequestId,
         usize,
         ContactShareChallenge,
+        ContactId,
+        W<Arc<CryptoSession>>,
+    >,
+    /// A sibling of `contact_invite_challenge_request_registry`: both get the same response.
+    pub contact_share_v2_request_registry: TimeoutRequestRegistry<
+        PeerId,
+        OutboundRequestId,
+        usize,
+        ContactShareRedemption,
         ContactId,
         W<Arc<CryptoSession>>,
     >,
@@ -467,6 +489,10 @@ impl<T: FileTracker, S: LocalNetworkSwarm> From<EventLoopData<T, S>>
         Self(Arc::new(data))
     }
 }
+
+#[derive(Error, Debug)]
+#[error("the brain closed the command channel without a shutdown")]
+pub struct CommandChannelClosed;
 
 #[derive(Error, Debug)]
 pub enum EventLoopError {
@@ -601,6 +627,7 @@ impl LocalEventLoop<CoreFileTracker> {
             filerequest_v2_request_registry: filerequest_request_registry.sibling(),
             filerequest_request_registry,
             self_contact_invite_challenge_request_registry: self_contact_invite_request_registry,
+            contact_share_v2_request_registry: contact_share_request_registry.sibling(),
             contact_invite_challenge_request_registry: contact_share_request_registry,
             sync_request_registry,
             pubkey_fetch_request_registry,
@@ -636,6 +663,7 @@ impl LocalEventLoop<CoreFileTracker> {
                 }),
             ),
             pending_dial: Default::default(),
+            own_contact_dropped_for: Default::default(),
             session_manager: SessionManager::new(
                 brain_action_sender.clone(),
                 inner_sender.clone(),
@@ -726,6 +754,7 @@ impl LocalEventLoop<CoreFileTracker> {
                 .as_millis(),
             filerequest_v2_request_registry: filerequest_request_registry.sibling(),
             filerequest_request_registry,
+            contact_share_v2_request_registry: contact_share_request_registry.sibling(),
             contact_invite_challenge_request_registry: contact_share_request_registry,
             self_contact_invite_challenge_request_registry: self_contact_invite_request_registry,
             sync_request_registry,
@@ -771,6 +800,7 @@ impl LocalEventLoop<CoreFileTracker> {
             brain_action_sender,
             shutdown: shutdown.clone(),
             pending_dial: Default::default(),
+            own_contact_dropped_for: Default::default(),
             inner_event_sender: inner_sender,
         }));
         if let Err(_e) = future_event_loop_data.set(data.clone()) {
@@ -828,7 +858,7 @@ impl LocalEventLoop<CoreFileTracker> {
         }
     }
 
-    pub async fn run(mut self) -> Result<(), ()> {
+    pub async fn run(mut self) -> Result<(), CommandChannelClosed> {
         loop {
             #[cfg(not(test))]
             tokio::select! {
@@ -837,8 +867,7 @@ impl LocalEventLoop<CoreFileTracker> {
                 command = self.command_receiver.recv() => match command {
                     Some(P2pCommand::Loop(c)) => self.handle_loop_command(c),
                     Some(P2pCommand::Data(c)) => self.data.clone().handle_command(c),
-                    // Closed without a cancellation: the brain went away unexpectedly.
-                    None => return Err(()),
+                    None => return Err(CommandChannelClosed),
                 },
                 inner_event = self.inner_event_receiver.recv() => { self.handle_inner_event(inner_event.expect("Channel to be open")); },
                 filerequest_timeout = self.filerequest_request_timeouts.next() => {
@@ -877,8 +906,7 @@ impl LocalEventLoop<CoreFileTracker> {
                 command = self.command_receiver.recv() => match command {
                     Some(P2pCommand::Loop(c)) => self.handle_loop_command(c),
                     Some(P2pCommand::Data(c)) => self.data.clone().handle_command(c),
-                    // Closed without a cancellation: the brain went away unexpectedly.
-                    None => return Err(()),
+                    None => return Err(CommandChannelClosed),
                 },
                 inner_event = self.inner_event_receiver.recv() => { self.handle_inner_event(inner_event.expect("Channel to be open")); }
                 async_event = self.inner_async_event_receiver.recv() => {
@@ -997,6 +1025,39 @@ impl<T: FileTracker + 'static, S: LocalNetworkSwarm + 'static> RefCountEventLoop
 
     pub async fn update_identity(&self, contact_id: ContactId, keys: ContactKeys) {
         self.session_manager.update_identity(contact_id, keys).await;
+    }
+
+    #[instrument(skip(self))]
+    async fn probe_peer(&self, peer: PeerId) -> bool {
+        enum Start {
+            Connected,
+            Dialing,
+            Failed,
+        }
+        let (sender, dialed) = oneshot::channel();
+        self.pending_dial.timeout_lock().await.insert(peer, sender);
+        let start = self
+            .with_swarm_res(move |swarm| {
+                if swarm.connected_peers().any(|connected| *connected == peer) {
+                    Start::Connected
+                } else if swarm.dial(&peer).is_ok() {
+                    Start::Dialing
+                } else {
+                    Start::Failed
+                }
+            })
+            .await;
+        let reachable = match start {
+            Ok(Start::Connected) => true,
+            Ok(Start::Dialing) => match timeout(PEER_PROBE_TIMEOUT, dialed).await {
+                Ok(Ok(dial)) => dial.is_ok(),
+                Ok(Err(_waiter_replaced)) => false,
+                Err(_timed_out) => false,
+            },
+            Ok(Start::Failed) | Err(_) => false,
+        };
+        self.pending_dial.timeout_lock().await.remove(&peer);
+        reachable
     }
 
     #[instrument(skip(self))]
@@ -1365,13 +1426,18 @@ impl<T: FileTracker + 'static, S: LocalNetworkSwarm + 'static> RefCountEventLoop
             }
             DataCommand::UseContactShareChallenge {
                 share_code,
+                own_share,
                 peer_id,
             } => {
                 debug!("Using contact share for peer {peer_id}");
                 if let Ok(peer_id) = peer_id.parse() {
+                    let redemption = ContactShareRedemption {
+                        code: share_code,
+                        scanner: own_share,
+                    };
                     tokio::spawn(
                         async move {
-                            let _ = self.send_request(peer_id, None, share_code).await;
+                            let _ = self.send_request(peer_id, None, redemption).await;
                         }
                         .in_current_span(),
                     );
@@ -1419,6 +1485,20 @@ impl<T: FileTracker + 'static, S: LocalNetworkSwarm + 'static> RefCountEventLoop
                     error!("Invalid peer ID provided for pubkey fetch: {peer_id}");
                 }
             }
+            DataCommand::ProbePeer { peer_id, reply } => match peer_id.parse() {
+                Ok(peer_id) => {
+                    tokio::spawn(
+                        async move {
+                            let _ = reply.send(self.probe_peer(peer_id).await);
+                        }
+                        .in_current_span(),
+                    );
+                }
+                Err(_) => {
+                    error!("Invalid peer ID provided to probe: {peer_id}");
+                    let _ = reply.send(false);
+                }
+            },
             DataCommand::DiscardSession { peer_id } => match peer_id.parse() {
                 Ok(peer_id) => {
                     tokio::spawn(

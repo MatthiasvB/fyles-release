@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (2026-09)
+Accepted (2026-09). Partially superseded by [0015](0015-android-cost-is-the-link-capability.md):
+Android no longer folds Data Saver into `NetworkCost::Metered`.
 
 ## Context
 

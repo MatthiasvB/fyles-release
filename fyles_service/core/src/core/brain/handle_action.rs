@@ -10,7 +10,9 @@ use crate::core::brain::action_p2p::NodeInfo;
 use crate::core::brain::action_test::TestAction;
 use crate::core::brain::types::CreationResult;
 use crate::core::brain::types::{
-    ContactRegistration, ContactShareChallenge, SelfContactInviteChallenge, SignedContactShare,
+    ContactRegistration, ContactShareChallenge, ContactShareOffer, ContactShareOfferAcceptance,
+    ContactShareRedemptionReceived, ContactShareRedemptionRequest, SelfContactInviteChallenge,
+    SignedContactShare,
 };
 use crate::core::brain::{GenerationEnd, GigaBrain};
 use crate::core::db::DbError;
@@ -892,6 +894,37 @@ impl GigaBrain {
                     let _ = sender.send(result);
                 }
             }
+            ClientAction::ProbePeer(brain_request) => {
+                let reachable = self
+                    .network
+                    .read()
+                    .await
+                    .probe_peer(brain_request.request.clone())
+                    .await;
+                if let Some(sender) = brain_request.response_sender.timeout_lock().await.take() {
+                    let _ = sender.send(reachable);
+                }
+            }
+            ClientAction::AcceptContactShareOffer(brain_request) => {
+                let ContactShareOfferAcceptance {
+                    offer: ContactShareOffer { share, peer },
+                    user_edited_name,
+                } = brain_request.request;
+                let result = self
+                    .register_contact(ContactRegistration {
+                        share,
+                        user_edited_name,
+                    })
+                    .await;
+                if result.is_ok() {
+                    // The offer came over a session set up before we knew the scanner, which
+                    // authenticates nobody.
+                    self.network.read().await.discard_session(peer).await;
+                }
+                if let Some(sender) = brain_request.response_sender.timeout_lock().await.take() {
+                    let _ = sender.send(result);
+                }
+            }
             ClientAction::DecodeSignedContact(brain_request) => {
                 let decoded = brain_request
                     .request
@@ -1008,11 +1041,25 @@ impl GigaBrain {
                 }
             }
             ClientAction::UseContactShareChallenge(brain_request) => {
-                let (challenge, peer_id_wrapper) = brain_request.request;
+                let ContactShareRedemptionRequest {
+                    code,
+                    peer,
+                    share_own_contact,
+                } = brain_request.request;
+                let own_share = match share_own_contact {
+                    false => None,
+                    true => self
+                        .signed_self_contact_share()
+                        .await
+                        .inspect_err(|e| {
+                            error!(?e, "Redeeming without offering our contact back");
+                        })
+                        .ok(),
+                };
                 self.network
                     .read()
                     .await
-                    .use_contact_share_challenge(challenge, peer_id_wrapper)
+                    .use_contact_share_challenge(code, own_share, peer)
                     .await;
                 if let Some(sender) = brain_request.response_sender.timeout_lock().await.take() {
                     let _ = sender.send(());
@@ -1891,34 +1938,47 @@ impl GigaBrain {
             NetworkNodeAction::SelfContactInviteGotRejected => {
                 // Nothing for now
             }
-            NetworkNodeAction::ValidateContactShareChallenge(brain_request) => match self
-                .ephemeral_data
-                .timeout_lock()
-                .await
-                .contact_share_challenges
-                .contains(&brain_request.request)
-            {
-                false => {
-                    if let Some(sender) = brain_request.response_sender.timeout_lock().await.take()
-                    {
-                        let _ = sender.send(None);
-                    }
-                }
-                true => {
-                    let share = self
+            NetworkNodeAction::ValidateContactShareChallenge(brain_request) => {
+                let ContactShareRedemptionReceived {
+                    code,
+                    peer,
+                    scanner,
+                } = &brain_request.request;
+                let live = self
+                    .ephemeral_data
+                    .timeout_lock()
+                    .await
+                    .contact_share_challenges
+                    .remove(code);
+                let share = match live {
+                    false => None,
+                    true => self
                         .signed_self_contact_share()
                         .await
                         .inspect_err(|e| {
                             error!("Failed to build a signed contact share: {:?}", e);
                         })
-                        .ok();
-                    if let Some(sender) = brain_request.response_sender.timeout_lock().await.take()
-                    {
-                        let _ = sender.send(share);
-                    }
+                        .ok(),
+                };
+                if share.is_some() {
+                    let offer = match scanner {
+                        Some(scanner) => self.contact_share_offer(scanner, peer).await,
+                        None => None,
+                    };
+                    self.client_push_sender
+                        .send(ServerMessage::contact_share_code_redeemed(code, offer))
+                        .await
+                        .expect("Sending to work");
                 }
-            },
-            NetworkNodeAction::ContactShareReceived { share, from } => {
+                if let Some(sender) = brain_request.response_sender.timeout_lock().await.take() {
+                    let _ = sender.send(share);
+                }
+            }
+            NetworkNodeAction::ContactShareReceived {
+                share,
+                from,
+                own_contact_dropped,
+            } => {
                 let verified = share
                     .verify()
                     .inspect_err(|error| warn!(%error, "Rejecting contact share"))
@@ -1932,7 +1992,9 @@ impl GigaBrain {
                             // which authenticates nobody. The sharer still holds its copy.
                             self.network.read().await.discard_session(from).await;
                             self.client_push_sender
-                                .send(ServerMessage::contact_share_accepted_over_network())
+                                .send(ServerMessage::contact_share_accepted_over_network(
+                                    own_contact_dropped,
+                                ))
                                 .await
                                 .expect("Sending to work");
                         }
@@ -2057,6 +2119,32 @@ impl GigaBrain {
             inviter_peer_id: peer_id,
             inviter_device_name,
         })
+    }
+
+    async fn contact_share_offer(
+        &self,
+        scanner: &SignedContactShare,
+        peer: &PeerIdWrapper,
+    ) -> Option<ContactShareOffer> {
+        let contact = scanner
+            .clone()
+            .verify()
+            .inspect_err(|error| warn!(%error, "Ignoring the scanner's contact share"))
+            .ok()?;
+        match self.db.get_contact(&contact.id()).await {
+            Err(DbError::NotFound { .. }) => Some(ContactShareOffer {
+                share: scanner.clone(),
+                peer: peer.clone(),
+            }),
+            Ok(_) | Err(DbError::DataNotYetFullySynced { .. }) => None,
+            Err(e) => {
+                error!(
+                    ?e,
+                    "Could not tell whether the scanner is a contact already"
+                );
+                None
+            }
+        }
     }
 
     async fn signed_self_contact_share(&self) -> FilerequestResult<SignedContactShare> {

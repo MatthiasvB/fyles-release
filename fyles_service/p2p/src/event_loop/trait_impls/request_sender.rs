@@ -6,7 +6,7 @@ use crate::types::{FileRequest, FileRequestV2};
 use async_trait::async_trait;
 use crypto::Encrypted;
 use fyles_core::core::brain::types::{
-    ContactShareChallenge, PubkeyFetchRequest, SelfContactInviteChallenge,
+    ContactShareChallenge, ContactShareRedemption, PubkeyFetchRequest, SelfContactInviteChallenge,
 };
 use fyles_core::core::sync::SyncRequest;
 use libp2p::PeerId;
@@ -69,6 +69,27 @@ impl<T: FileTracker, S: LocalNetworkSwarm + 'static> RequestSender<Encrypted<Con
         self.with_swarm_res(move |swarm| {
             swarm
                 .get_contact_share_behaviour()
+                .send_request(&node, request)
+        })
+        .await
+    }
+}
+
+#[async_trait]
+impl<T: FileTracker, S: LocalNetworkSwarm + 'static>
+    RequestSender<Encrypted<ContactShareRedemption>> for RefCountEventLoopData<T, S>
+{
+    type RequestId = OutboundRequestId;
+    type NodeId = PeerId;
+
+    async fn send_encrypted_request(
+        &self,
+        node: Self::NodeId,
+        request: Encrypted<ContactShareRedemption>,
+    ) -> Result<Self::RequestId, SwarmWorkDiscarded> {
+        self.with_swarm_res(move |swarm| {
+            swarm
+                .get_contact_share_v2_behaviour()
                 .send_request(&node, request)
         })
         .await

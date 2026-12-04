@@ -3,8 +3,7 @@ use fyles_core::io_controller::{HostSignal, HostState, NetworkCost, NetworkStatu
 use tokio::sync::watch;
 use tracing::warn;
 use zbus::proxy::CacheProperties;
-use zbus::zvariant::OwnedObjectPath;
-use zbus::{Connection, fdo::PropertiesProxy};
+use zbus::{Connection, OwnedObjectPath, fdo::PropertiesProxy};
 
 use super::publish;
 
@@ -133,8 +132,8 @@ async fn wake_stream(
     interface: &'static str,
 ) -> zbus::Result<impl Stream<Item = ()> + Unpin> {
     let properties = PropertiesProxy::builder(connection)
-        .destination(service)?
-        .path(path)?
+        .destination(service)
+        .path(path)
         .cache_properties(CacheProperties::No)
         .build()
         .await?;

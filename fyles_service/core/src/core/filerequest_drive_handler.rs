@@ -1,4 +1,4 @@
-use sanitize_filename::sanitize;
+use sanitize_filename::{Options, sanitize, sanitize_with_options};
 use std::fmt::{Debug, Formatter};
 use std::{path::PathBuf, sync::Arc};
 use thiserror::Error;
@@ -10,6 +10,38 @@ use crate::{
     core::domain_models::Filerequest,
     io_controller::{FileNamespace, HostController, OwnershipOutcome, RenameOutcome},
 };
+
+/// Most file systems allow 255 bytes. The rest is room for the suffix a host adds when it
+/// deduplicates a name.
+const MAX_FILE_NAME_BYTES: usize = 200;
+/// Longer than any real extension, so that a name like `notes.<200 bytes>` is shortened whole.
+const LONGEST_KEPT_EXTENSION_BYTES: usize = 32;
+pub const SHORTENED_MARKER: &str = "\u{2026}";
+
+/// Characters that reorder how text is displayed. In a file name they disguise its extension:
+/// `invoice\u{202E}fdp.exe` shows as `invoiceexe.pdf`.
+pub fn reorders_text(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Cuts a long name before its extension and marks the cut.
+fn shorten(name: String) -> String {
+    if name.len() <= MAX_FILE_NAME_BYTES {
+        return name;
+    }
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 && name.len() - dot <= LONGEST_KEPT_EXTENSION_BYTES => {
+            name.split_at(dot)
+        }
+        _ => (name.as_str(), ""),
+    };
+    let kept =
+        stem.floor_char_boundary(MAX_FILE_NAME_BYTES - SHORTENED_MARKER.len() - extension.len());
+    format!("{}{SHORTENED_MARKER}{extension}", &stem[..kept])
+}
 
 #[derive(Debug, Error)]
 pub enum GetFileError {
@@ -276,17 +308,29 @@ impl FilerequestDriveHandler {
     }
 
     fn sanitize_filename(filename: &str) -> GetFileResult<String> {
-        if filename.starts_with('.') {
+        let visible: String = filename.chars().filter(|&c| !reorders_text(c)).collect();
+        if visible.starts_with('.') {
             error!("Rejected filename starting with '.': '{filename}'");
             return Err(GetFileError::FileNameStartsWithDot);
         }
 
-        let safe_name = sanitize(filename);
+        let safe_name = sanitize_with_options(
+            &visible,
+            Options {
+                truncate: false,
+                ..Options::default()
+            },
+        );
         if safe_name.is_empty() {
             error!("Sanitized filename from '{filename}' became empty");
             return Err(GetFileError::SanitizedEmpty {
                 original: filename.into(),
             });
+        }
+        // Sanitizing removes control characters, which can leave a name starting with a dot.
+        if safe_name.starts_with('.') {
+            error!("Rejected filename that sanitizes to start with '.': '{filename}'");
+            return Err(GetFileError::FileNameStartsWithDot);
         }
         if safe_name.contains(std::path::MAIN_SEPARATOR) {
             error!("Sanitized filename still contained a path separator: '{safe_name}'");
@@ -295,7 +339,7 @@ impl FilerequestDriveHandler {
             });
         };
 
-        Ok(safe_name)
+        Ok(shorten(safe_name))
     }
 
     pub async fn remove_file(&self, filename: &str) -> GetFileResult<()> {
@@ -395,6 +439,43 @@ mod tests {
         assert!(
             matches!(res, Err(GetFileError::SanitizedEmpty { .. })),
             "Expected SanitizedEmpty, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn reordering_characters_are_removed() {
+        let name = FilerequestDriveHandler::sanitize_filename("invoice\u{202E}fdp.exe").unwrap();
+        assert_eq!(name, "invoicefdp.exe");
+    }
+
+    #[test]
+    fn a_name_that_sanitizes_to_a_dot_name_is_refused() {
+        for name in ["\u{7}.bashrc", "\u{202E}.bashrc"] {
+            let res = FilerequestDriveHandler::sanitize_filename(name);
+            assert!(
+                matches!(res, Err(GetFileError::FileNameStartsWithDot)),
+                "Expected FileNameStartsWithDot for {name:?}, got {res:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_name_is_shortened_before_its_extension() {
+        let name = FilerequestDriveHandler::sanitize_filename(&format!("{}.pdf", "ä".repeat(150)))
+            .unwrap();
+        assert!(name.len() <= MAX_FILE_NAME_BYTES, "{} bytes", name.len());
+        assert!(name.ends_with(&format!("{SHORTENED_MARKER}.pdf")), "{name}");
+    }
+
+    #[test]
+    fn a_long_name_without_an_extension_is_shortened_whole() {
+        let name =
+            FilerequestDriveHandler::sanitize_filename(&format!("notes.{}", "x".repeat(300)))
+                .unwrap();
+        assert!(name.len() <= MAX_FILE_NAME_BYTES, "{} bytes", name.len());
+        assert!(
+            name.starts_with("notes.x") && name.ends_with(SHORTENED_MARKER),
+            "{name}"
         );
     }
 

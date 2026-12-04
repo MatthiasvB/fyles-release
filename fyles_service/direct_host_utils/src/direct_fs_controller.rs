@@ -1035,7 +1035,7 @@ mod tests {
     use crate::host_state::unsupported;
     use fyles_core::core::{
         domain_models::{FilerequestAccess, FylesId},
-        filerequest_drive_handler::FilerequestDriveHandler,
+        filerequest_drive_handler::{FilerequestDriveHandler, SHORTENED_MARKER, reorders_text},
     };
     use std::fs;
     use tempfile::TempDir;
@@ -1350,5 +1350,133 @@ mod tests {
             frh2.get_file_for_writing("file2.txt").await,
             Err(GetFileError::Claimed { .. })
         );
+    }
+
+    /// Names that try to leave the file request's folder or to hide the file. Refusing them is
+    /// fine.
+    fn refusable_names() -> Vec<String> {
+        [
+            "../escape.txt",
+            "../../../../../../../../../../../../../escape.txt",
+            "\u{7}.hidden",
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
+    /// Names a sender's system may well produce, which therefore have to arrive. The long one
+    /// comes twice, so that the deduplicated name has to fit too.
+    fn storable_names() -> Vec<String> {
+        let long = format!("{}.txt", "x".repeat(300));
+        [
+            "sub/escape.txt",
+            "sub\\escape.txt",
+            "/absolute.txt",
+            "C:\\Windows\\absolute.txt",
+            "%2e%2e%2fencoded.txt",
+            "nul\u{0}byte.txt",
+            "control\u{7}\u{1b}[31m.txt",
+            "invoice\u{202E}fdp.exe",
+            "CON",
+            "nul.txt",
+            "trailing. ",
+            &long,
+            &long,
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
+    fn assert_harmless(sent: &str, stored: &str) {
+        assert!(
+            stored.len() <= 255,
+            "{sent:?} was stored with {} bytes",
+            stored.len()
+        );
+        if sent.len() > 255 {
+            assert!(
+                stored.contains(SHORTENED_MARKER) && stored.ends_with(".txt"),
+                "{sent:?} lost its extension or the mark of the cut: {stored:?}"
+            );
+        }
+        assert!(
+            !stored.contains(['/', '\\']),
+            "{sent:?} was stored as {stored:?}, with a separator"
+        );
+        assert!(
+            !stored.chars().any(|c| c.is_control() || reorders_text(c)),
+            "{sent:?} was stored as {stored:?}, with a control or reordering character"
+        );
+    }
+
+    fn files_outside(dir: &Path, allowed: &Path) -> Vec<PathBuf> {
+        let mut outside = vec![];
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.starts_with(allowed) {
+                continue;
+            }
+            if path.is_dir() {
+                outside.extend(files_outside(&path, allowed));
+            } else {
+                outside.push(path);
+            }
+        }
+        outside
+    }
+
+    #[tokio::test]
+    async fn hostile_file_names_stay_in_the_filerequest_folder() {
+        let (tmp, root, frh) = setup("hostile-names").await;
+        let (first, f) = frh.get_file_for_writing("first.txt").await.unwrap();
+        drop(f);
+        let fr_dir = PathBuf::from(first).parent().unwrap().to_path_buf();
+
+        let storable = storable_names();
+        for name in refusable_names().into_iter().chain(storable.clone()) {
+            match frh.get_file_for_writing(&name).await {
+                Ok((path, f)) => {
+                    drop(f);
+                    let path = PathBuf::from(path);
+                    assert_eq!(
+                        path.parent(),
+                        Some(fr_dir.as_path()),
+                        "{name:?} landed elsewhere"
+                    );
+                    assert_harmless(&name, &path.file_name().unwrap().to_string_lossy());
+                }
+                Err(e) => assert!(!storable.contains(&name), "{name:?} was refused: {e:?}"),
+            }
+        }
+        assert_eq!(files_outside(tmp.path(), &root), Vec::<PathBuf>::new());
+    }
+
+    #[tokio::test]
+    async fn hostile_file_names_stay_in_the_filerequest_folder_when_finalized() {
+        let (tmp, root, frh) = setup("hostile-finalized").await;
+        let (first, f) = frh.get_file_for_writing("first.txt").await.unwrap();
+        drop(f);
+        let fr_dir = PathBuf::from(first).parent().unwrap().to_path_buf();
+
+        let storable = storable_names();
+        for (i, name) in refusable_names()
+            .into_iter()
+            .chain(storable.clone())
+            .enumerate()
+        {
+            let partial = format!("xfer{i}.part");
+            drop(frh.get_partial_file_for_writing(&partial).await.unwrap());
+            match frh.finalize_partial_file(&partial, &name).await {
+                Ok(stored) => {
+                    assert!(
+                        fr_dir.join(&stored).is_file(),
+                        "{name:?} is not at {stored:?}"
+                    );
+                    assert_harmless(&name, &stored);
+                }
+                Err(e) => assert!(!storable.contains(&name), "{name:?} was refused: {e:?}"),
+            }
+        }
+        assert_eq!(files_outside(tmp.path(), &root), Vec::<PathBuf>::new());
     }
 }

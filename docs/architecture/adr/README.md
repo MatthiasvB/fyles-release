@@ -33,3 +33,6 @@ One file per decision: `NNNN-kebab-case-title.md`, numbered sequentially. Sectio
 | [0012](0012-password-encrypted-backups.md) | Backups are encrypted with a password the device remembers as a key |
 | [0013](0013-linux-through-nix.md) | Fyles reaches Linux through Nix, as prebuilt binaries |
 | [0014](0014-one-release-for-every-platform.md) | One GitHub release carries every platform's build |
+| [0015](0015-android-cost-is-the-link-capability.md) | Android's network cost is the link's own capability |
+| [0016](0016-dns-follows-the-system.md) | DNS follows the system's configuration as it changes |
+| [0017](0017-share-code-carries-the-scanner-back.md) | A share code carries the scanner's contact back |

@@ -54,8 +54,9 @@ inspect how authentication, authorization and encryption are actually implemente
 
 **The source is meant to be read, not used as a product.** What you can use from here are the
 prebuilt apps attached to the releases: for Linux through the flake, see
-[Install on Linux with Nix](#install-on-linux-with-nix), and for Android as APKs, see
-[Install on Android](#install-on-android).
+[Install on Linux with Nix](#install-on-linux-with-nix), for Android as APKs, see
+[Install on Android](#install-on-android), and for Windows as an installer, see
+[Install on Windows](#install-on-windows).
 
 - It contains only the Rust backend crates that the `fyles-daemon` binary depends on. The
   **Flutter frontend** (the actual UI), the **internet-transport crates** (`*_internet`), and the
@@ -319,6 +320,33 @@ apksigner verify --print-certs fyles-*-android-arm64-v8a.apk
 
 The signing certificate's SHA-256 must be
 `52a65ec91e09079994a0229775a368ecb2b31c59f03c24b6f745e9ace8055aa3`.
+
+## Install on Windows
+
+Each [release](https://github.com/MatthiasvB/fyles-release/releases) carries
+`fyles-<version>-windows-x86_64-setup.exe`, for 64-bit Windows 10 and 11. Download it and run it.
+
+It installs for the current user only, under `%LOCALAPPDATA%\Programs\Fyles`, so it needs no
+administrator rights. The wizard asks once where incoming files should go, and suggests
+`Documents\Fyles`.
+
+> [!WARNING]
+> **Windows warns before it runs the installer.** It is not code-signed, so SmartScreen shows
+> "Windows protected your PC" and offers only a *Don't run* button. Choose *More info*, then
+> *Run anyway*. Before you do, compare the file's digest with the SHA-256 GitHub shows beside the
+> download:
+>
+> ```powershell
+> Get-FileHash fyles-<version>-windows-x86_64-setup.exe
+> ```
+
+The installer starts the Fyles backend and keeps it starting at login, from your own account's
+`Run` key. Files only arrive while it runs, and it runs without a window of its own. Windows may
+ask once whether to let it through the firewall, which other devices need in order to reach yours.
+
+A later release's installer updates an existing install in place. Uninstalling goes through
+*Settings → Apps*, and stops the backend first. Received files and the database under
+`%LOCALAPPDATA%\Fyles` stay behind, so remove those yourself if you want them gone.
 
 ## What's in here
 

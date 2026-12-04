@@ -1,7 +1,7 @@
 # macOS — daemon autostart at login
 
 How the Fyles backend daemon (`daemon_internet`) starts automatically at login on macOS, how the
-pieces fit together, and the one-time steps to build/sign/ship it.
+pieces fit together, and what signing and distribution require.
 
 ## 1. Goal & shape of the solution
 
@@ -108,43 +108,12 @@ a translocated bundle.
   `get-task-allow`, so it is **not** notarizable. Use Xcode's **Archive → Distribute → Direct
   Distribution**, which switches to Developer ID, strips `get-task-allow`, notarizes, and staples.
 
-## 7. One-time setup steps
+## 7. Building and shipping
 
-1. **Create a Developer ID Application certificate** (paid Developer Program required):
-   Xcode → Settings → Accounts → select team → *Manage Certificates…* → **+** → *Developer ID
-   Application*.
-2. **Runner target → Signing & Capabilities:** select the Team, keep *Automatically manage signing*,
-   add the **Hardened Runtime** capability, do **not** add App Sandbox.
-3. **Runner target → Build Phases → New Run Script Phase**, body:
-   `"$SRCROOT/Runner/Scripts/embed_daemon.sh"`. Leave it at the bottom; uncheck *Based on dependency
-   analysis*.
-4. Open the **`Runner.xcworkspace`** (not the bare `.xcodeproj`).
+The one-time Xcode setup, the build, notarization and the checks of the installed app are in the
+release playbook, `RELEASE.md` in the monorepo, section "7. macOS".
 
-## 8. Build, ship, verify
-
-```sh
-# Build & notarize (GUI): Product → Archive → Organizer → Distribute App → Direct Distribution → Export
-# Then install on the target Mac by dragging fyles.app into /Applications.
-
-# Verify the exported app
-APP=/Applications/fyles.app
-for f in "" /Contents/Helpers/fyles-daemon /Contents/Helpers/launch-daemon; do
-  printf '%-32s ' "${f:-<main app>}"; codesign -dvvv "$APP$f" 2>&1 | grep 'Authority=' | head -1
-done                                  # all three → Developer ID Application
-spctl -a -vvv -t exec "$APP"          # accepted, source=Notarized Developer ID
-
-# Launch once, then confirm the agent + daemon
-log stream --predicate 'eventMessage CONTAINS "Fyles:"' --style compact   # watch while launching
-launchctl print "gui/$(id -u)/app.fyles.fyles.backend" | head -20
-ls -l ~/Library/Application\ Support/Fyles/fyles.sock
-tail ~/Library/Logs/Fyles/daemon.err.log      # the daemon's own output, per user
-```
-
-There is also `build_macos_installer.sh` (repo root) — a CLI wrapper that builds, then notarizes via
-`notarytool` and produces a DMG. It only works once a Developer ID cert exists and the Release config
-signs with it; the Archive/Distribute GUI flow is the simplest path and auto-creates the certificate.
-
-## 9. Caveats
+## 8. Caveats
 
 - **Translocation:** install into `/Applications`; registration won't work from a quarantined/DMG
   location (see §5).

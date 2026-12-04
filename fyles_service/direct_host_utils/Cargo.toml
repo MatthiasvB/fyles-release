@@ -36,7 +36,7 @@ windows = { version = "0.62", features = ["Foundation", "Networking_Connectivity
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = "5"
+zbus = "6"
 futures.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

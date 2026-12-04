@@ -1,9 +1,8 @@
-use ed25519_dalek::ed25519::signature::SignerMut;
 use ml_dsa::{EncodedSignature, MlDsa87, Signature, Signer, Verifier};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{BINCODE_CONFIG, ContactPrivateKeys, ContactPublicKeys};
+use crate::{BINCODE_CONFIG, ContactPrivateKeys, ContactPublicKeys, Ed25519Signature};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Signed<P> {
@@ -12,7 +11,7 @@ pub struct Signed<P> {
     signed_by: String,
     payload: P,
     pq_signature: PqSignatureWrapper,
-    ed25519_signature: ed25519_dalek::Signature,
+    ed25519_signature: Ed25519Signature,
 }
 
 #[derive(Error, Debug)]
@@ -35,7 +34,8 @@ impl<P: Serialize> Signed<P> {
     ) -> Result<Self, SignError> {
         let bytes_to_sign = Self::canonical_bytes(&payload)?;
         let pq_signature = signing_keys.pq_signing.sign(&bytes_to_sign).into();
-        let ed25519_signature = signing_keys.ed25519.try_sign(&bytes_to_sign)?;
+        let ed25519_signature =
+            Ed25519Signature::from(signing_keys.ed25519.try_sign(&bytes_to_sign)?);
         Ok(Self {
             signed_by,
             payload,
@@ -63,10 +63,12 @@ impl<P: Serialize> Signed<P> {
         let bytes_to_verify = Self::canonical_bytes(&self.payload)?;
         contact_public
             .pq_signing
-            .verify(&bytes_to_verify, &self.pq_signature.pq_signature)?;
+            .verify(&bytes_to_verify, &self.pq_signature.pq_signature)
+            .map_err(SignatureVerificationError::PqSigning)?;
         contact_public
             .ed25519
-            .verify_strict(&bytes_to_verify, &self.ed25519_signature)?;
+            .verify_strict(&bytes_to_verify, &self.ed25519_signature)
+            .map_err(SignatureVerificationError::Ed25519)?;
         Ok(&self.payload)
     }
 
@@ -109,9 +111,9 @@ pub enum SignatureVerificationError {
     #[error("failed to serialize payload for verification: {0}")]
     Serialize(#[from] bincode::error::EncodeError),
     #[error("Post-quantum signature verification failed: {0}")]
-    PqSigning(#[from] ml_dsa::Error),
+    PqSigning(ml_dsa::Error),
     #[error("ed25519 signature verification failed: {0}")]
-    Ed25519(#[from] ed25519_dalek::ed25519::Error),
+    Ed25519(ed25519_dalek::ed25519::Error),
 }
 
 mod serde_pq_signature {

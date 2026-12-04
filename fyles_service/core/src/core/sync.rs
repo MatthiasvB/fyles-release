@@ -282,8 +282,16 @@ pub fn empty_blob(kind: DocKind) -> Result<Vec<u8>, SyncDocError> {
 pub enum CrdtPersistenceError {
     #[error(transparent)]
     Db(#[from] DbError),
+    /// Boxed because automerge's errors make `SyncDocError` large, and this error travels up
+    /// through `FilerequestError` and the event loops' errors.
     #[error(transparent)]
-    Document(#[from] SyncDocError),
+    Document(Box<SyncDocError>),
+}
+
+impl From<SyncDocError> for CrdtPersistenceError {
+    fn from(error: SyncDocError) -> Self {
+        Self::Document(Box::new(error))
+    }
 }
 
 /// Identifies one sync exchange. Both ends run at most one exchange per document at a time; if

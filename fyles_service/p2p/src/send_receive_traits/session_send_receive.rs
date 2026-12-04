@@ -160,7 +160,7 @@ pub trait SessionReceive<
 #[async_trait]
 impl<
     T,
-    Req: Encrypt + Eq + Clone + DeserializeOwned + Sync,
+    Req: Encrypt + Clone + DeserializeOwned + Sync,
     NodeId: Clone,
     ContactId: Clone + Debug,
     RequestId: Clone + Debug,
@@ -246,7 +246,7 @@ where
 #[async_trait]
 impl<
     T,
-    Req: Encrypt + Eq + Clone + DeserializeOwned + Send + Sync,
+    Req: Encrypt + Clone + DeserializeOwned + Send + Sync,
     Res: Serialize + DeserializeOwned + Send + Sync + 'static,
     Reg: RequestRegistry<
             Req,

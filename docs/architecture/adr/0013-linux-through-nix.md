@@ -3,7 +3,8 @@
 ## Status
 
 Accepted (2026-11). Partially supersedes [0010](0010-per-user-listen-port.md): a daemon started
-with `--listen-port` uses that port instead of the one stored in the database.
+with `--listen-port` uses that port instead of the one stored in the database. Partially superseded
+by [0016](0016-dns-follows-the-system.md): the units no longer wait for a DNS server.
 
 ## Context
 

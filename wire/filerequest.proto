@@ -510,6 +510,8 @@ service FileRequestService {
   rpc GetContactShareChallenge (GetContactShareChallengeRequest) returns (GetContactShareChallengeResponse);
   rpc UnregisterContactShareChallenge (UnregisterContactShareChallengeRequest) returns (UnregisterContactShareChallengeResponse);
   rpc UseContactShareChallenge (UseContactShareChallengeRequest) returns (UseContactShareChallengeResponse);
+  rpc AcceptContactShareOffer (AcceptContactShareOfferRequest) returns (AcceptContactShareOfferResponse);
+  rpc IsPeerReachable (IsPeerReachableRequest) returns (IsPeerReachableResponse);
 
   rpc BackupData (BackupDataRequest) returns (BackupDataResponse);
   rpc RestoreData (RestoreDataRequest) returns (RestoreDataResponse);
@@ -785,6 +787,7 @@ message ServerMessage {
     OwnedDeviceRemoved owned_device_removed = 24;
     ContactShareRejected contact_share_rejected = 25;
     ListenStatusChanged listen_status_changed = 26;
+    ContactShareCodeRedeemed contact_share_code_redeemed = 27;
   }
 }
 
@@ -857,7 +860,10 @@ message EntitlementsChanged {
 
 message ReceivedSelfContactInviteOverNetwork {}
 message SelfContactInviteAcceptedOverNetwork {}
-message ReceivedContactShareOverNetwork {}
+message ReceivedContactShareOverNetwork {
+  // The scanner chose to send its contact, but the sharer predates contact share v2 and never got it.
+  bool own_contact_dropped = 1;
+}
 message DatabaseRestoredFromBackup {}
 
 // The full contact list after a sync converged.
@@ -935,11 +941,42 @@ message UnregisterContactShareChallengeResponse {
 message UseContactShareChallengeRequest {
   bytes challenge = 1;
   string peer_id = 2;
+  // Whether the sharer is offered the scanner's own contact to add back.
+  bool share_own_contact = 3;
+}
+
+// Whether the node is connected to the peer, or reaches it by dialing within a few seconds.
+message IsPeerReachableRequest {
+  string peer_id = 1;
+}
+
+message IsPeerReachableResponse {
+  bool reachable = 1;
 }
 
 message UseContactShareChallengeResponse {
   // empty
 }
+
+// A scanner's contact, which the sharer may add back, and the peer it came from.
+message ContactShareOfferProto {
+  SelfContactPublicProto share = 1;
+  string peer_id = 2;
+}
+
+// The sharer's code was redeemed and is spent. The offer is missing when the scanner sent no
+// contact, one that fails verification, or one the sharer already has.
+message ContactShareCodeRedeemed {
+  bytes code = 1;
+  optional ContactShareOfferProto offer = 2;
+}
+
+message AcceptContactShareOfferRequest {
+  ContactShareOfferProto offer = 1;
+  optional string user_edited_name = 2;
+}
+
+message AcceptContactShareOfferResponse {}
 
 message UseSelfContactInviteRequest {
   bytes challenge = 1;

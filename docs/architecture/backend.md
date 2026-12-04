@@ -202,6 +202,14 @@ The cleanup flows are expressed entirely through `HostController` methods, keepi
 
 `FilerequestDriveHandler` (`core/src/core/filerequest_drive_handler.rs`) wraps these ports — it sanitizes filenames and scopes `finalize_partial_file` to the filerequest's own subdirectory, so `ReceiveManager` (in the `p2p` crate) never needs broad filesystem access.
 
+A received name is the sender's to choose, so `sanitize_filename` treats it as hostile before any platform sees it:
+- It removes the characters that reorder displayed text, so `invoice\u{202E}fdp.exe` cannot show as `invoiceexe.pdf`.
+- `sanitize-filename` then removes separators, control characters and the names a file system reserves.
+- A name that starts with a dot is refused, before sanitizing and after, since removing a control character can expose a leading dot.
+- A name longer than 200 bytes is cut before its extension and marked with `…`. File systems allow 255 bytes, and the rest leaves room for the suffix a host adds when it deduplicates.
+
+`direct_fs_controller.rs` tests these rules against the desktop controller, on both the direct and the finalize path.
+
 ### 4.4 Receiver-side `.part` Lifecycle
 
 ```
@@ -295,12 +303,16 @@ Initiator (initiate_sync / handle_sync_reply)        Responder (handle_sync_rece
 
 ### 5.4 Triggers & Session Gating
 
-Sync is **not** driven by the client; it is opportunistic:
+Sync is **not** driven by the client. Four triggers start it, and each one passes the dirty gate (§5.5), so a trigger whose document already matches `last_synced` sends nothing.
 
-- **`SyncOnPeerConnect(peer)`** fires when we dial and connect to a peer (`event_loop.rs`). We push a sync **only if `is_owned_device(peer)`** — the peer is on our owned-device list.
-- **`UpdateIdentity`** (a new device adopting the inviter's identity during pairing) resets its `Devices` doc, `ensure_own_device_registered`s itself, and `initiate_sync`s toward the inviter — this is how a freshly paired device converges without any prior connect trigger.
+- **Interaction with a visible peer.** `trigger_interaction_with_peer` (`p2p/src/event_loop.rs`) sends `SyncOnPeerConnect(peer)` and then sends any files queued for that peer. It runs when mDNS discovers a peer, and on every sweep of the mDNS-visible peers (`run_sweep`). libp2p's mDNS reports a continuously reachable peer only once, so the sweep is what contacts it again. The brain drives the sweep from `watch_presence_decay` (`core/src/core/brain/client_presence.rs`) through a `SweepTimer` whose period follows client presence: `SWEEP_INTERVAL_ACTIVE` (10 s) while a client is in the foreground, `SWEEP_INTERVAL_ATTACHED` (60 s) while it is backgrounded, and `SWEEP_INTERVAL_IDLE` (5 min) with no recent heartbeat, each with ±20 % jitter (`SWEEP_JITTER_FRACTION`). A rising level sweeps at once. A falling one waits out a full new period.
+- **An outgoing connection.** `handle_connection_established` sends `SyncOnPeerConnect(peer)` whenever we dialled the peer.
+- **A local write.** A helper that writes a synced document calls `announce` (`core/src/core/brain/sync_exchange.rs`), which hands the owned-device list to the node (`NetworkNode::sync_docs_with_reachable`). The node answers with one `SyncDocWithPeer { peer, kind }` per device it can reach. Reachable is wider here than for the sweep (`sync_reachable_peers`): it covers mDNS-visible peers and every connected peer, relayed connections included, because sync frames, unlike file data, may travel over a relay. `announce` is spawned, so the write never waits on the network.
+- **`UpdateIdentity`** (a new device adopting the inviter's identity during pairing) resets its `Devices` doc, `ensure_own_device_registered`s itself, and `initiate_sync`s toward the inviter. This is how a freshly paired device converges before any other trigger reaches it.
 
-The accept side is gated independently: `handle_sync_receive` serves a request **only if the authenticated session carries our own contact id** (`self_contact_id == contact_id`). Both gates enforce the same rule from each end — sync happens strictly between a user's own devices. There is no periodic re-sync timer; a dropped exchange re-syncs on the next connect, and a `SyncTransportFailed` (libp2p transport error mid-exchange) drops the peer's slots so the next connect starts clean.
+`SyncOnPeerConnect` starts a sync **only if `is_owned_device(peer)`**, meaning the peer is on our owned-device list. `SyncDocWithPeer` needs no such check, because the node answers only for the owned devices the brain listed.
+
+The accept side is gated independently: `handle_sync_receive` serves a request **only if the authenticated session carries our own contact id** (`self_contact_id == contact_id`). Both gates enforce the same rule from each end — sync happens strictly between a user's own devices. A dropped exchange re-syncs on the next trigger, at the latest on the next sweep while the peer stays visible. A `SyncTransportFailed` (libp2p transport error mid-exchange) drops the peer's slots so the next trigger starts clean.
 
 ### 5.5 Coordination: Optimistic Single-Flight & Glare
 

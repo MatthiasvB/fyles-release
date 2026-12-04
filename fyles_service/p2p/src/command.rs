@@ -8,7 +8,7 @@ use tokio::sync::oneshot;
 use crate::debug::SerializeDebug;
 
 use fyles_core::core::{
-    brain::types::{ContactShareChallenge, SelfContactInviteChallenge},
+    brain::types::{ContactShareChallenge, SelfContactInviteChallenge, SignedContactShare},
     domain_models::{ContactId, FylesId, PeerIdWrapper},
     listen::{ListenFailure, ListenPort},
     p2p::{FileToSend, NodeConfig, NodeStatusInfo},
@@ -88,7 +88,12 @@ pub enum DataCommand {
     },
     UseContactShareChallenge {
         share_code: ContactShareChallenge,
+        own_share: Option<SignedContactShare>,
         peer_id: PeerIdWrapper,
+    },
+    ProbePeer {
+        peer_id: PeerIdWrapper,
+        reply: oneshot::Sender<bool>,
     },
     SendSyncMessage {
         peer_id: PeerIdWrapper,

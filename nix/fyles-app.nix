@@ -12,7 +12,6 @@
   makeDesktopItem,
   runtimeShell,
   coreutils,
-  gnugrep,
   util-linux,
   xdg-user-dirs,
   gtk3,
@@ -86,7 +85,7 @@ stdenv.mkDerivation {
   installPhase = ''
     runHook preInstall
 
-    mkdir -p $out/lib/fyles $out/lib/systemd/user $out/libexec/fyles
+    mkdir -p $out/lib/fyles $out/lib/systemd/user
     cp -r app/. $out/lib/fyles/
     install -Dm755 bin/fyles-daemon $out/bin/fyles-daemon
     install -Dm644 share/fyles.png $out/share/icons/hicolor/512x512/apps/fyles.png
@@ -101,11 +100,7 @@ stdenv.mkDerivation {
       --subst-var-by coreutils ${coreutils} \
       --subst-var-by utilLinux ${util-linux} \
       --subst-var out
-    substitute ${./fyles/wait-for-dns.sh} $out/libexec/fyles/wait-for-dns \
-      --subst-var-by shell ${runtimeShell} \
-      --subst-var-by coreutils ${coreutils} \
-      --subst-var-by gnugrep ${gnugrep}
-    chmod +x $out/bin/fyles-daemon-start $out/bin/fyles $out/libexec/fyles/wait-for-dns
+    chmod +x $out/bin/fyles-daemon-start $out/bin/fyles
     substitute ${./fyles/fyles-daemon.service} $out/lib/systemd/user/fyles-daemon.service \
       --subst-var-by exitAlreadyRunning ${toString exitAlreadyRunning} \
       --subst-var out

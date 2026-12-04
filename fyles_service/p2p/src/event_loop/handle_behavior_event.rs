@@ -27,6 +27,9 @@ impl<T: FileTracker + 'static, S: LocalNetworkSwarm + 'static> RefCountEventLoop
             CoreBehaviourEvent::ContactShare(event) => {
                 self.handle_contact_share_event(event);
             }
+            CoreBehaviourEvent::ContactShareV2(event) => {
+                self.handle_contact_share_v2_event(event);
+            }
             CoreBehaviourEvent::Sync(event) => {
                 self.handle_sync_event(event);
             }

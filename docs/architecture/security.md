@@ -91,14 +91,22 @@ Every handshake message is a `Signed<P>`: a payload plus the two signatures over
 
 ```rust
 pub struct Signed<P> {
-    pub payload: P,
-    pub pq_signature: PqSignatureWrapper,
-    pub ed25519_signature: ed25519_dalek::Signature,
+    signed_by: String,
+    payload: P,
+    pq_signature: PqSignatureWrapper,
+    ed25519_signature: Ed25519Signature,
 }
 
 pub type AuthWireRequest<T>  = Signed<RequestPayload<T>>;   // sender + message
 pub type AuthWireResponse<T> = Signed<ResponsePayload<T>>;  // sender + is_authenticated + message
 ```
+
+**Fyles owns the encoding of its Curve25519 types.** Ed25519 keys and signatures and the X25519
+handshake key are wrapped in `crypto::curve25519`, whose serde implementations write fixed bytes
+instead of delegating to dalek. Stored identities, backups, license certificates and older peers all
+hold these bytes, and ed25519-dalek 3 changed how its own `Signature` serializes. The wrappers keep
+the bytes Fyles has always written, and `crypto/src/stored_encoding_tests.rs` pins them, so a dalek
+upgrade cannot change the format unnoticed.
 
 **The signed bytes are derived, not hand-written.** They are
 `bincode::serde::encode_to_vec(payload, BINCODE_CONFIG)` — the same `Serialize` impl that puts the

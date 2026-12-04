@@ -1,0 +1,28 @@
+syntax = "proto3";
+package api;
+
+// Devices exchange these messages through QR codes and pasted text, so a device can read one that
+// a different version wrote. Never reuse a field number, and reserve every removed one.
+
+message SelfContactPublicProto {
+  reserved 1, 2, 3;
+  bytes signed_share = 4;
+}
+
+message SelfContactInviteProto {
+  reserved 1;
+  string name = 2;
+  ContactKeysProto keys = 3;
+  string inviter_peer_id = 4;
+  string inviter_device_name = 5;
+}
+
+message ContactKeysProto {
+  reserved 1;
+  ContactPrivateKeysProto private_keys = 2;
+}
+
+message ContactPrivateKeysProto {
+  bytes pq_signing = 1;
+  bytes ed25519 = 2;
+}

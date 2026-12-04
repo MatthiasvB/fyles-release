@@ -7,7 +7,7 @@ use std::sync::Arc;
 use thiserror::Error;
 
 use crate::core::{
-    brain::types::{ContactShareChallenge, SelfContactInviteChallenge},
+    brain::types::{ContactShareChallenge, SelfContactInviteChallenge, SignedContactShare},
     domain_models::{ContactId, PeerIdWrapper, SendStatus},
     listen::{ListenFailure, ListenPort},
     sync::{DocKind, SyncRequest},
@@ -106,9 +106,12 @@ pub trait NetworkNode: Send + Sync {
         invite_code: SelfContactInviteChallenge,
         peer_id: PeerIdWrapper,
     ) -> ();
+    /// Redeems `share_code` with `peer_id`, offering `own_share` back where the peer supports it.
+    /// Without `own_share`, only the code is sent.
     async fn use_contact_share_challenge(
         &self,
         share_code: ContactShareChallenge,
+        own_share: Option<SignedContactShare>,
         peer_id: PeerIdWrapper,
     ) -> ();
     /// Send one automerge sync-protocol message to an owned device. The peer's reply
@@ -119,6 +122,8 @@ pub trait NetworkNode: Send + Sync {
     /// `NetworkNodeAction::StoreFetchedContactKeys`. Best-effort — used to resolve contacts
     /// learned via sync that lack cached keys.
     async fn fetch_contact_keys(&self, peer_id: PeerIdWrapper, contact_ids: Vec<ContactId>);
+    /// Whether the node is connected to `peer_id`, or reaches it by dialing within a few seconds.
+    async fn probe_peer(&self, peer_id: PeerIdWrapper) -> bool;
     /// Drops the session with `peer_id` outright, so the next request on either side establishes
     /// one that authenticates the contacts known by then.
     async fn discard_session(&self, peer_id: PeerIdWrapper);

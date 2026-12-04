@@ -3,6 +3,7 @@ use crate::event_loop::filerequest::receive_manager::FilerequestReceiver;
 use crate::event_loop::filerequest::stream_receiver::BrainPorts;
 use crate::event_loop::{LocalNetworkSwarm, RefCountEventLoopData};
 use crate::send_receive_traits::request_receiver::RequestReceiver;
+use crate::types::Wrap;
 use crate::types::{FileRequest, FileRequestV2, FileResponse, FileResponseV2};
 use async_trait::async_trait;
 use fyles_core::core::brain::action::BrainAction;
@@ -10,8 +11,9 @@ use fyles_core::core::brain::action_p2p::{
     NetworkNodeAction, PubkeyFetchReceiveRequest, SyncReceiveRequest,
 };
 use fyles_core::core::brain::types::{
-    BrainRequest, ContactShareChallenge, FetchedContactKeys, PubkeyFetchRequest,
-    PubkeyFetchResponse, SelfContactInviteChallenge, SignedContactShare,
+    BrainRequest, ContactShareChallenge, ContactShareRedemption, ContactShareRedemptionReceived,
+    FetchedContactKeys, PubkeyFetchRequest, PubkeyFetchResponse, SelfContactInviteChallenge,
+    SignedContactShare,
 };
 use fyles_core::core::domain_models::{ContactId, SelfContact};
 use fyles_core::core::sync::{SyncRequest, SyncResponse};
@@ -75,19 +77,56 @@ impl<T: FileTracker, S: LocalNetworkSwarm>
 
     async fn respond_to(
         &self,
-        _node_id: Self::NodeId,
+        node_id: Self::NodeId,
         _contact_id: Option<Self::ContactId>,
         request: ContactShareChallenge,
         _request_id: Self::InboundRequestId,
     ) -> Option<SignedContactShare> {
-        let (request, response) = BrainRequest::with_receiver(request);
+        self.validate_contact_share(ContactShareRedemptionReceived {
+            code: request,
+            peer: node_id.wrap(),
+            scanner: None,
+        })
+        .await
+    }
+}
+
+#[async_trait]
+impl<T: FileTracker, S: LocalNetworkSwarm>
+    RequestReceiver<ContactShareRedemption, SignedContactShare> for RefCountEventLoopData<T, S>
+{
+    type NodeId = PeerId;
+    type ContactId = ContactId;
+    type InboundRequestId = InboundRequestId;
+
+    async fn respond_to(
+        &self,
+        node_id: Self::NodeId,
+        _contact_id: Option<Self::ContactId>,
+        request: ContactShareRedemption,
+        _request_id: Self::InboundRequestId,
+    ) -> Option<SignedContactShare> {
+        self.validate_contact_share(ContactShareRedemptionReceived {
+            code: request.code,
+            peer: node_id.wrap(),
+            scanner: request.scanner,
+        })
+        .await
+    }
+}
+
+impl<T: FileTracker, S: LocalNetworkSwarm> RefCountEventLoopData<T, S> {
+    async fn validate_contact_share(
+        &self,
+        redemption: ContactShareRedemptionReceived,
+    ) -> Option<SignedContactShare> {
+        let (request, response) = BrainRequest::with_receiver(redemption);
         self.brain_action_sender
             .send(BrainAction::NetworkNode(
                 NetworkNodeAction::ValidateContactShareChallenge(request),
             ))
             .await
             .expect("Sending to work");
-
         response.await.expect("Receiving to work")
     }
 }

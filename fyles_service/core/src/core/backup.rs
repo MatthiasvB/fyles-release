@@ -1,11 +1,11 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
-use chrono::Local;
 use crypto::backup::{
     BackupSecret, EncryptingWriter, KdfError, OpenedBackup, UnlockError, is_corrupt_backup,
 };
 use derive_more::{Deref, TryFrom};
+use jiff::ZonedDateTime;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -28,7 +28,7 @@ impl BackupFileName {
     pub fn now() -> Self {
         Self(format!(
             "{}{BACKUP_FILE_SUFFIX}",
-            Local::now().format("%Y-%m-%d_%H-%M-%S")
+            ZonedDateTime::now().strftime("%Y-%m-%d_%H-%M-%S")
         ))
     }
 

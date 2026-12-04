@@ -4,7 +4,8 @@ use aes_gcm::aead::Aead;
 use chacha20poly1305::ChaCha20Poly1305;
 use ed25519_dalek::ed25519::signature::{self};
 use ml_dsa::{EncodedVerifyingKey, Generate, Keypair, MlDsa87, Seed, SigningKey, VerifyingKey};
-use rand_core::OsRng;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
@@ -12,12 +13,14 @@ use rolling_nonce_window::{NonceGenerationError, NonceGeneratorValidator, NonceV
 
 pub mod backup;
 pub mod contact_id;
+pub mod curve25519;
 pub mod rolling_nonce_window;
 pub mod session;
 pub mod signed;
 pub mod stream;
 
 pub use contact_id::{ContactId, ContactIdParseError};
+pub use curve25519::{Ed25519Signature, Ed25519SigningKey, Ed25519VerifyingKey, X25519PublicKey};
 
 // All of this essentially implements https://datatracker.ietf.org/doc/html/draft-ietf-tls-hybrid-design
 
@@ -176,14 +179,14 @@ pub struct ContactPrivateKeys {
     #[serde(with = "serde_pq_signing_private_key")]
     pub pq_signing: Box<SigningKey<MlDsa87>>,
     /// ed25519 private key for signing
-    pub ed25519: ed25519_dalek::SigningKey,
+    pub ed25519: Ed25519SigningKey,
 }
 impl std::fmt::Debug for ContactPrivateKeys {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "ContactPrivateKeys(pq_signing: -mööp-no-debu-impl-, ed25519: {:?})",
-            self.ed25519.to_bytes()
+            "ContactPrivateKeys(pq_signing: -no-debug-, ed25519: {:?})",
+            self.ed25519
         )
     }
 }
@@ -195,7 +198,7 @@ pub struct ContactPublicKeys {
     #[serde(with = "serde_pq_signing_public_key")]
     pub pq_signing: Box<VerifyingKey<MlDsa87>>,
     /// ed25519 public key for signature verification
-    pub ed25519: ed25519_dalek::VerifyingKey,
+    pub ed25519: Ed25519VerifyingKey,
 }
 #[cfg(any(test, feature = "test-support"))]
 impl ContactPublicKeys {
@@ -217,16 +220,15 @@ impl ContactPrivateKeys {
     pub fn derive_public(&self) -> ContactPublicKeys {
         ContactPublicKeys {
             pq_signing: Box::new(self.pq_signing.verifying_key()),
-            ed25519: self.ed25519.verifying_key(),
+            ed25519: self.ed25519.verifying_key().into(),
         }
     }
 }
 
 impl ContactKeys {
     pub fn new() -> Self {
-        let mut rng = OsRng;
         let pq_signing = SigningKey::<MlDsa87>::generate();
-        let ed25519 = ed25519_dalek::SigningKey::generate(&mut rng);
+        let ed25519 = ed25519_dalek::SigningKey::generate(&mut UnwrapErr(SysRng)).into();
         Self::from_private(ContactPrivateKeys {
             pq_signing: Box::new(pq_signing),
             ed25519,
@@ -270,27 +272,27 @@ pub enum PrivateEd25519DeserializationError {
 
 pub fn deserialize_ed25519_public_key(
     key: Vec<u8>,
-) -> Result<ed25519_dalek::VerifyingKey, PublicEd25519DeserializationError> {
+) -> Result<Ed25519VerifyingKey, PublicEd25519DeserializationError> {
     ed25519_dalek::VerifyingKey::from_bytes(key.as_slice().try_into().map_err(|_| {
         PublicEd25519DeserializationError::PublicEd25519Length {
             got: key.len(),
             expected: ed25519_dalek::PUBLIC_KEY_LENGTH,
         }
     })?)
+    .map(Ed25519VerifyingKey::from)
     .map_err(PublicEd25519DeserializationError::PublicEd25519Format)
 }
 
 pub fn deserialize_ed25519_private_key(
     key: Vec<u8>,
-) -> Result<ed25519_dalek::SigningKey, PrivateEd25519DeserializationError> {
-    Ok(ed25519_dalek::SigningKey::from_bytes(
-        key.as_slice().try_into().map_err(|_| {
-            PrivateEd25519DeserializationError::PrivateEd25519Length {
-                got: key.len(),
-                expected: ed25519_dalek::PUBLIC_KEY_LENGTH,
-            }
-        })?,
-    ))
+) -> Result<Ed25519SigningKey, PrivateEd25519DeserializationError> {
+    let secret = key.as_slice().try_into().map_err(|_| {
+        PrivateEd25519DeserializationError::PrivateEd25519Length {
+            got: key.len(),
+            expected: ed25519_dalek::SECRET_KEY_LENGTH,
+        }
+    })?;
+    Ok(ed25519_dalek::SigningKey::from_bytes(secret).into())
 }
 
 #[derive(Debug, Error)]
@@ -397,9 +399,31 @@ mod serde_pq_signing_public_key {
 }
 
 #[cfg(test)]
+mod stored_encoding_tests;
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_never_contains_the_private_keys() {
+        let keys = ContactKeys::new();
+        let secret = format!("{:?}", keys.private.ed25519.to_bytes());
+        for printed in [
+            format!("{keys:?}"),
+            format!("{:?}", keys.private),
+            format!("{:?}", keys.private.ed25519),
+        ] {
+            assert!(!printed.contains(&secret), "{printed}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod dencryptor_tests {
     use super::*;
     use chacha20poly1305::KeyInit;
+    use rand_core::OsRng;
     use rolling_nonce_window::{
         new_nonce_generator_validator_for_session_initiator,
         new_nonce_generator_validator_for_session_responder,

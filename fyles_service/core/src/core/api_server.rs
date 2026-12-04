@@ -29,12 +29,13 @@ use crate::library::wire::api::node_status_service_server::{
 };
 use crate::library::wire::api::resolve_filerequest_location_response::Location;
 use crate::library::wire::api::{
-    BackupDataRequest, BackupDataResponse, ClientMessage, ContactShareInvalidProto,
-    DecodeSignedContactRequest, DecodeSignedContactResponse, DecodedContactProto,
-    DeletePendingFileRequest, DeletePendingFileResponse, DeleteReceivedFileRequest,
-    DeleteReceivedFileResponse, DeleteRemoteFileRequestRequest, DeleteRemoteFileRequestResponse,
-    EvaluateBackupPasswordRequest, EvaluateBackupPasswordResponse, GetAllPendingFilesRequest,
-    GetAllPendingFilesResponse, GetAllRemoteFileRequestsRequest, GetAllRemoteFileRequestsResponse,
+    AcceptContactShareOfferRequest, AcceptContactShareOfferResponse, BackupDataRequest,
+    BackupDataResponse, ClientMessage, ContactShareInvalidProto, DecodeSignedContactRequest,
+    DecodeSignedContactResponse, DecodedContactProto, DeletePendingFileRequest,
+    DeletePendingFileResponse, DeleteReceivedFileRequest, DeleteReceivedFileResponse,
+    DeleteRemoteFileRequestRequest, DeleteRemoteFileRequestResponse, EvaluateBackupPasswordRequest,
+    EvaluateBackupPasswordResponse, GetAllPendingFilesRequest, GetAllPendingFilesResponse,
+    GetAllRemoteFileRequestsRequest, GetAllRemoteFileRequestsResponse,
     GetBackupPasswordStatusRequest, GetBackupPasswordStatusResponse,
     GetContactShareChallengeRequest, GetContactShareChallengeResponse, GetFullSelfContactRequest,
     GetFullSelfContactResponse, GetListenStatusRequest, GetListenStatusResponse,
@@ -42,24 +43,24 @@ use crate::library::wire::api::{
     GetPendingFileRequest, GetPendingFileResponse, GetRemoteFileRequestRequest,
     GetRemoteFileRequestResponse, GetSelfContactDisplayRequest, GetSelfContactDisplayResponse,
     GetSelfContactInviteChallengeRequest, GetSelfContactInviteChallengeResponse,
-    GetSettingsRequest, HealthCheckRequest, HealthCheckResponse, ListPendingFilesRequest,
-    ListPendingFilesResponse, ListReceivedFilesRequest, ListReceivedFilesResponse,
-    ListRemoteFileRequestsRequest, ListRemoteFileRequestsResponse, NodeInfo, NodeStats, NodeStatus,
-    RegisterContactRequest, RegisterContactResponse, ResolveFilerequestLocationRequest,
-    ResolveFilerequestLocationResponse, RestoreDataRequest, RestoreDataResponse, ServerMessage,
-    SetBackupPasswordRequest, SetBackupPasswordResponse, SetListenPortRequest,
-    SetListenPortResponse, SettingsRequestEnvelope, SettingsResponseEnvelope,
-    SharePublicSelfContactRequest, SharePublicSelfContactResponse,
-    SnoozeBackupPasswordVerificationRequest, SnoozeBackupPasswordVerificationResponse,
-    StorePendingFileRequest, StorePendingFileResponse, StoreRemoteFileRequestRequest,
-    StoreRemoteFileRequestResponse, UnregisterContactShareChallengeRequest,
-    UnregisterContactShareChallengeResponse, UnregisterSelfContactInviteChallengeRequest,
-    UnregisterSelfContactInviteChallengeResponse, UpdateIdentityRequest, UpdateIdentityResponse,
-    UpdateRemoteFileRequestRequest, UpdateRemoteFileRequestResponse, UpdateSelfContactNameRequest,
-    UpdateSelfContactNameResponse, UseContactShareChallengeRequest,
-    UseContactShareChallengeResponse, UseSelfContactInviteRequest, UseSelfContactInviteResponse,
-    VerifyBackupPasswordRequest, VerifyBackupPasswordResponse, WaitForReadyRequest,
-    WaitForReadyResponse, decode_signed_contact_response,
+    GetSettingsRequest, HealthCheckRequest, HealthCheckResponse, IsPeerReachableRequest,
+    IsPeerReachableResponse, ListPendingFilesRequest, ListPendingFilesResponse,
+    ListReceivedFilesRequest, ListReceivedFilesResponse, ListRemoteFileRequestsRequest,
+    ListRemoteFileRequestsResponse, NodeInfo, NodeStats, NodeStatus, RegisterContactRequest,
+    RegisterContactResponse, ResolveFilerequestLocationRequest, ResolveFilerequestLocationResponse,
+    RestoreDataRequest, RestoreDataResponse, ServerMessage, SetBackupPasswordRequest,
+    SetBackupPasswordResponse, SetListenPortRequest, SetListenPortResponse,
+    SettingsRequestEnvelope, SettingsResponseEnvelope, SharePublicSelfContactRequest,
+    SharePublicSelfContactResponse, SnoozeBackupPasswordVerificationRequest,
+    SnoozeBackupPasswordVerificationResponse, StorePendingFileRequest, StorePendingFileResponse,
+    StoreRemoteFileRequestRequest, StoreRemoteFileRequestResponse,
+    UnregisterContactShareChallengeRequest, UnregisterContactShareChallengeResponse,
+    UnregisterSelfContactInviteChallengeRequest, UnregisterSelfContactInviteChallengeResponse,
+    UpdateIdentityRequest, UpdateIdentityResponse, UpdateRemoteFileRequestRequest,
+    UpdateRemoteFileRequestResponse, UpdateSelfContactNameRequest, UpdateSelfContactNameResponse,
+    UseContactShareChallengeRequest, UseContactShareChallengeResponse, UseSelfContactInviteRequest,
+    UseSelfContactInviteResponse, VerifyBackupPasswordRequest, VerifyBackupPasswordResponse,
+    WaitForReadyRequest, WaitForReadyResponse, decode_signed_contact_response,
 };
 use crate::library::wire::{
     RunnableFilerequestServer,
@@ -83,11 +84,13 @@ use crate::library::wire::{
 
 use super::brain::action_client::ClientAction;
 use super::brain::error::FilerequestError;
-use super::brain::types::{BrainRequest, FilerequestResult};
+use super::brain::types::{
+    BrainRequest, ContactShareOfferAcceptance, ContactShareRedemptionRequest, FilerequestResult,
+};
 use super::brain::{self, action::BrainAction};
 
 use super::domain_models::{CreateFilerequest, Filerequest, FilerequestLocation, PeerIdWrapper};
-use super::domain_proto_conversion::{decode_share, parse_contact_id};
+use super::domain_proto_conversion::{decode_offer, decode_share, parse_contact_id};
 
 pub mod stream_registry;
 mod tcp_token_interceptor;
@@ -107,14 +110,8 @@ impl ApiServer {
         request: T,
         action: fn(BrainRequest<T, FilerequestResult<U>>) -> ClientAction,
     ) -> Result<U, Status> {
-        let (request, response) = BrainRequest::with_receiver(request);
-        self.action_sender
-            .send(BrainAction::Client(action(request)))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-        response
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?
+        self.brain_round_trip(request, action)
+            .await?
             .map_err(|e| match e {
                 FilerequestError::InputError(message) => Status::failed_precondition(message),
                 other => {
@@ -122,6 +119,22 @@ impl ApiServer {
                     Status::internal(other.to_string())
                 }
             })
+    }
+
+    /// [`Self::ask_brain`] for an action whose answer is not a `FilerequestResult`.
+    async fn brain_round_trip<T, U>(
+        &self,
+        request: T,
+        action: fn(BrainRequest<T, U>) -> ClientAction,
+    ) -> Result<U, Status> {
+        let (request, response) = BrainRequest::with_receiver(request);
+        self.action_sender
+            .send(BrainAction::Client(action(request)))
+            .await
+            .map_err(|_| Status::internal("Failed to send action"))?;
+        response
+            .await
+            .map_err(|_| Status::internal("Failed to receive response"))
     }
 
     pub fn new(
@@ -351,64 +364,29 @@ impl FileRequestService for ApiServer {
         &self,
         _request: Request<GetEntitlementStatusRequest>,
     ) -> Result<Response<GetEntitlementStatusResponse>, Status> {
-        let (request, response) = BrainRequest::with_receiver(());
-        self.action_sender
-            .send(BrainAction::Client(ClientAction::GetEntitlements(request)))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-
-        let result = response
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-
-        match result {
-            Ok(entitlements) => Ok(Response::new(entitlements.into())),
-            Err(e) => Err(Status::internal(e.to_string())),
-        }
+        let entitlements = self.ask_brain((), ClientAction::GetEntitlements).await?;
+        Ok(Response::new(entitlements.into()))
     }
 
     async fn get_license_identity(
         &self,
         _request: Request<GetLicenseIdentityRequest>,
     ) -> Result<Response<GetLicenseIdentityResponse>, Status> {
-        let (request, response) = BrainRequest::with_receiver(());
-        self.action_sender
-            .send(BrainAction::Client(ClientAction::GetLicenseIdentity(
-                request,
-            )))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-
-        let result = response
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-
-        match result {
-            Ok(identity) => Ok(Response::new(GetLicenseIdentityResponse { identity })),
-            Err(e) => Err(Status::internal(e.to_string())),
-        }
+        let identity = self.ask_brain((), ClientAction::GetLicenseIdentity).await?;
+        Ok(Response::new(GetLicenseIdentityResponse { identity }))
     }
 
     async fn prepare_license_check(
         &self,
         request: Request<PrepareLicenseCheckRequest>,
     ) -> Result<Response<PrepareLicenseCheckResponse>, Status> {
-        let (request, response) = BrainRequest::with_receiver(request.into_inner().force);
-        self.action_sender
-            .send(BrainAction::Client(ClientAction::PrepareLicenseCheck(
-                request,
-            )))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-
-        let result = response
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-
-        match result {
-            Ok(prepared) => Ok(Response::new(prepared.into())),
-            Err(e) => Err(Status::internal(e.to_string())),
-        }
+        let prepared = self
+            .ask_brain(
+                request.into_inner().force,
+                ClientAction::PrepareLicenseCheck,
+            )
+            .await?;
+        Ok(Response::new(prepared.into()))
     }
 
     async fn submit_license_check_response(
@@ -419,24 +397,14 @@ impl FileRequestService for ApiServer {
         let http_status = u16::try_from(inner.http_status)
             .map_err(|_| Status::invalid_argument("http_status out of range"))?;
 
-        let (request, response) = BrainRequest::with_receiver((http_status, inner.body));
-        self.action_sender
-            .send(BrainAction::Client(
-                ClientAction::SubmitLicenseCheckResponse(request),
-            ))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-
-        let result = response
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-
+        self.ask_brain(
+            (http_status, inner.body),
+            ClientAction::SubmitLicenseCheckResponse,
+        )
+        .await?;
         // The resulting entitlement state is delivered by the EntitlementsChanged push, so
         // this response is a bare acknowledgement.
-        match result {
-            Ok(_) => Ok(Response::new(LicenseCheckAck {})),
-            Err(e) => Err(Status::internal(e.to_string())),
-        }
+        Ok(Response::new(LicenseCheckAck {}))
     }
 
     async fn shutdown(
@@ -738,26 +706,16 @@ impl FileRequestService for ApiServer {
         &self,
         _request: Request<ListOwnedDevicesRequest>,
     ) -> Result<Response<ListOwnedDevicesResponse>, Status> {
-        let (request, response) = BrainRequest::with_receiver(());
-        self.action_sender
-            .send(BrainAction::Client(ClientAction::ListOwnedDevices(request)))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-        let result = response
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-        match result {
-            Ok(devices) => Ok(Response::new(ListOwnedDevicesResponse {
-                devices: devices
-                    .into_iter()
-                    .map(|(peer_id, name)| OwnedDeviceProto {
-                        peer_id: peer_id.0,
-                        name,
-                    })
-                    .collect(),
-            })),
-            Err(e) => Err(Status::internal(e.to_string())),
-        }
+        let devices = self.ask_brain((), ClientAction::ListOwnedDevices).await?;
+        Ok(Response::new(ListOwnedDevicesResponse {
+            devices: devices
+                .into_iter()
+                .map(|(peer_id, name)| OwnedDeviceProto {
+                    peer_id: peer_id.0,
+                    name,
+                })
+                .collect(),
+        }))
     }
 
     async fn rename_this_device(
@@ -766,39 +724,20 @@ impl FileRequestService for ApiServer {
     ) -> Result<Response<RenameThisDeviceResponse>, Status> {
         let name = GivenName::try_from(request.into_inner().name)
             .map_err(|e| Status::invalid_argument(e.to_string()))?;
-        let (request, response) = BrainRequest::with_receiver(name);
-        self.action_sender
-            .send(BrainAction::Client(ClientAction::RenameThisDevice(request)))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-        let result = response
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-        match result {
-            Ok(_) => Ok(Response::new(RenameThisDeviceResponse { success: true })),
-            Err(e) => Err(Status::internal(e.to_string())),
-        }
+        self.ask_brain(name, ClientAction::RenameThisDevice).await?;
+        Ok(Response::new(RenameThisDeviceResponse { success: true }))
     }
 
     async fn remove_owned_device(
         &self,
         request: Request<RemoveOwnedDeviceRequest>,
     ) -> Result<Response<RemoveOwnedDeviceResponse>, Status> {
-        let (request, response) =
-            BrainRequest::with_receiver(PeerIdWrapper(request.into_inner().peer_id));
-        self.action_sender
-            .send(BrainAction::Client(ClientAction::RemoveOwnedDevice(
-                request,
-            )))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-        let result = response
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-        match result {
-            Ok(_) => Ok(Response::new(RemoveOwnedDeviceResponse { success: true })),
-            Err(e) => Err(Status::internal(e.to_string())),
-        }
+        self.ask_brain(
+            PeerIdWrapper(request.into_inner().peer_id),
+            ClientAction::RemoveOwnedDevice,
+        )
+        .await?;
+        Ok(Response::new(RemoveOwnedDeviceResponse { success: true }))
     }
 
     async fn update_self_contact_name(
@@ -807,25 +746,11 @@ impl FileRequestService for ApiServer {
     ) -> Result<Response<UpdateSelfContactNameResponse>, Status> {
         let name = GivenName::try_from(request.into_inner().name)
             .map_err(|e| Status::invalid_argument(e.to_string()))?;
-        let (request, response_sender) = BrainRequest::with_receiver(name);
-
-        self.action_sender
-            .send(BrainAction::Client(ClientAction::UpdateSelfContactName(
-                request,
-            )))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-
-        let result = response_sender
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-
-        match result.as_ref() {
-            Ok(_) => Ok(Response::new(UpdateSelfContactNameResponse {
-                success: true,
-            })),
-            Err(e) => Err(Status::internal(e.to_string())),
-        }
+        self.ask_brain(name, ClientAction::UpdateSelfContactName)
+            .await?;
+        Ok(Response::new(UpdateSelfContactNameResponse {
+            success: true,
+        }))
     }
 
     async fn wait_for_ready(
@@ -852,19 +777,7 @@ impl FileRequestService for ApiServer {
         &self,
         _: Request<GetFullSelfContactRequest>,
     ) -> Result<Response<GetFullSelfContactResponse>, Status> {
-        let (request, response_sender) = BrainRequest::with_receiver(());
-
-        self.action_sender
-            .send(BrainAction::Client(ClientAction::GetFullSelfContact(
-                request,
-            )))
-            .await
-            .expect("Sending to go okay");
-
-        let response = response_sender.await.expect("Sender not to be dropped");
-
-        let invite = response.map_err(|_| Status::internal("Unable to get self-contact invite"))?;
-
+        let invite = self.ask_brain((), ClientAction::GetFullSelfContact).await?;
         Ok(Response::new(GetFullSelfContactResponse {
             invite: Some(invite.into()),
         }))
@@ -882,75 +795,36 @@ impl FileRequestService for ApiServer {
             .map_err(|e: SelfContactDeserializationError| {
                 Status::invalid_argument(e.to_string())
             })?;
-        let (request, response_sender) = BrainRequest::with_receiver(invite);
-
-        self.action_sender
-            .send(BrainAction::Client(ClientAction::UpdateIdentity(request)))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-
-        let result = response_sender
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-
-        match result.as_ref() {
-            Ok(_) => Ok(Response::new(UpdateIdentityResponse { success: true })),
-            Err(e) => Err(Status::internal(e.to_string())),
-        }
+        self.ask_brain(invite, ClientAction::UpdateIdentity).await?;
+        Ok(Response::new(UpdateIdentityResponse { success: true }))
     }
 
     async fn get_self_contact_display(
         &self,
         _: Request<GetSelfContactDisplayRequest>,
     ) -> Result<Response<GetSelfContactDisplayResponse>, Status> {
-        let (request, response_sender) = BrainRequest::with_receiver(());
-
-        self.action_sender
-            .send(BrainAction::Client(ClientAction::GetSelfContactDisplay(
-                request,
-            )))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-
-        let result = response_sender
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-
-        match result {
-            Ok(self_contact) => Ok(Response::new(GetSelfContactDisplayResponse {
-                self_contact: Some(self_contact.into()),
-            })),
-            Err(e) => Err(Status::internal(e.to_string())),
-        }
+        let self_contact = self
+            .ask_brain((), ClientAction::GetSelfContactDisplay)
+            .await?;
+        Ok(Response::new(GetSelfContactDisplayResponse {
+            self_contact: Some(self_contact.into()),
+        }))
     }
 
     async fn share_public_self_contact(
         &self,
         _: Request<SharePublicSelfContactRequest>,
     ) -> Result<Response<SharePublicSelfContactResponse>, Status> {
-        let (request, response_sender) = BrainRequest::with_receiver(());
-
-        self.action_sender
-            .send(BrainAction::Client(ClientAction::SharePublicSelfContact(
-                request,
-            )))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-
-        let result = response_sender
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-
-        match result {
-            Ok(share) => {
-                Ok(Response::new(SharePublicSelfContactResponse {
-                    sharable_contact: Some(share.try_into().map_err(
-                        |e: bincode::error::EncodeError| Status::internal(e.to_string()),
-                    )?),
-                }))
-            }
-            Err(e) => Err(Status::internal(e.to_string())),
-        }
+        let share = self
+            .ask_brain((), ClientAction::SharePublicSelfContact)
+            .await?;
+        Ok(Response::new(SharePublicSelfContactResponse {
+            sharable_contact: Some(
+                share
+                    .try_into()
+                    .map_err(|e: bincode::error::EncodeError| Status::internal(e.to_string()))?,
+            ),
+        }))
     }
 
     async fn register_contact(
@@ -958,24 +832,13 @@ impl FileRequestService for ApiServer {
         request: Request<RegisterContactRequest>,
     ) -> Result<Response<RegisterContactResponse>, Status> {
         let inner = request.into_inner();
-        let (request, response_receiver) = BrainRequest::with_receiver(ContactRegistration {
+        let registration = ContactRegistration {
             share: decode_share(inner.sharable_contact)?,
             user_edited_name: inner.user_edited_name,
-        });
-
-        self.action_sender
-            .send(BrainAction::Client(ClientAction::RegisterContact(request)))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-
-        let result = response_receiver
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-
-        match result.as_ref() {
-            Ok(()) => Ok(Response::new(RegisterContactResponse { success: true })),
-            Err(e) => Err(Status::internal(e.to_string())),
-        }
+        };
+        self.ask_brain(registration, ClientAction::RegisterContact)
+            .await?;
+        Ok(Response::new(RegisterContactResponse { success: true }))
     }
 
     async fn decode_signed_contact(
@@ -983,19 +846,9 @@ impl FileRequestService for ApiServer {
         request: Request<DecodeSignedContactRequest>,
     ) -> Result<Response<DecodeSignedContactResponse>, Status> {
         let share = decode_share(request.into_inner().sharable_contact)?;
-        let (request, response_receiver) = BrainRequest::with_receiver(share);
-
-        self.action_sender
-            .send(BrainAction::Client(ClientAction::DecodeSignedContact(
-                request,
-            )))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-
-        let decoded = response_receiver
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-
+        let decoded = self
+            .brain_round_trip(share, ClientAction::DecodeSignedContact)
+            .await?;
         Ok(Response::new(DecodeSignedContactResponse {
             result: Some(match decoded {
                 Some(contact) => {
@@ -1473,17 +1326,9 @@ impl FileRequestService for ApiServer {
         &self,
         _request: Request<GetSelfContactInviteChallengeRequest>,
     ) -> Result<Response<GetSelfContactInviteChallengeResponse>, Status> {
-        let (request, response) = BrainRequest::with_receiver(());
-        self.action_sender
-            .send(BrainAction::Client(
-                ClientAction::RegisterSelfContactInviteChallenge(request),
-            ))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-        let challenge = response
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-
+        let challenge = self
+            .brain_round_trip((), ClientAction::RegisterSelfContactInviteChallenge)
+            .await?;
         Ok(Response::new(GetSelfContactInviteChallengeResponse {
             challenge: challenge.0,
         }))
@@ -1493,17 +1338,11 @@ impl FileRequestService for ApiServer {
         &self,
         request: Request<UnregisterSelfContactInviteChallengeRequest>,
     ) -> Result<Response<UnregisterSelfContactInviteChallengeResponse>, Status> {
-        let (request, response) =
-            BrainRequest::with_receiver(request.into_inner().challenge.into());
-        self.action_sender
-            .send(BrainAction::Client(
-                ClientAction::UnregisterSelfContactInviteChallenge(request),
-            ))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-        let _ = response
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
+        self.brain_round_trip(
+            request.into_inner().challenge.into(),
+            ClientAction::UnregisterSelfContactInviteChallenge,
+        )
+        .await?;
         Ok(Response::new(
             UnregisterSelfContactInviteChallengeResponse {},
         ))
@@ -1514,20 +1353,11 @@ impl FileRequestService for ApiServer {
         request: Request<UseSelfContactInviteRequest>,
     ) -> Result<Response<UseSelfContactInviteResponse>, Status> {
         let inner = request.into_inner();
-        let (request, response) =
-            BrainRequest::with_receiver((inner.challenge.into(), inner.peer_id.into()));
-
-        self.action_sender
-            .send(BrainAction::Client(
-                ClientAction::UseSelfContactInviteChallenge(request),
-            ))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-
-        response
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-
+        self.brain_round_trip(
+            (inner.challenge.into(), inner.peer_id.into()),
+            ClientAction::UseSelfContactInviteChallenge,
+        )
+        .await?;
         Ok(Response::new(UseSelfContactInviteResponse {}))
     }
 
@@ -1535,17 +1365,9 @@ impl FileRequestService for ApiServer {
         &self,
         _request: Request<GetContactShareChallengeRequest>,
     ) -> Result<Response<GetContactShareChallengeResponse>, Status> {
-        let (request, response) = BrainRequest::with_receiver(());
-        self.action_sender
-            .send(BrainAction::Client(
-                ClientAction::RegisterContactShareChallenge(request),
-            ))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-        let challenge = response
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-
+        let challenge = self
+            .brain_round_trip((), ClientAction::RegisterContactShareChallenge)
+            .await?;
         Ok(Response::new(GetContactShareChallengeResponse {
             challenge: challenge.0,
         }))
@@ -1555,17 +1377,11 @@ impl FileRequestService for ApiServer {
         &self,
         request: Request<UnregisterContactShareChallengeRequest>,
     ) -> Result<Response<UnregisterContactShareChallengeResponse>, Status> {
-        let (request, response) =
-            BrainRequest::with_receiver(request.into_inner().challenge.into());
-        self.action_sender
-            .send(BrainAction::Client(
-                ClientAction::UnregisterContactShareChallenge(request),
-            ))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-        let _ = response
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
+        self.brain_round_trip(
+            request.into_inner().challenge.into(),
+            ClientAction::UnregisterContactShareChallenge,
+        )
+        .await?;
         Ok(Response::new(UnregisterContactShareChallengeResponse {}))
     }
 
@@ -1574,21 +1390,38 @@ impl FileRequestService for ApiServer {
         request: Request<UseContactShareChallengeRequest>,
     ) -> Result<Response<UseContactShareChallengeResponse>, Status> {
         let inner = request.into_inner();
-        let (request, response) =
-            BrainRequest::with_receiver((inner.challenge.into(), inner.peer_id.into()));
-
-        self.action_sender
-            .send(BrainAction::Client(ClientAction::UseContactShareChallenge(
-                request,
-            )))
-            .await
-            .map_err(|_| Status::internal("Failed to send action"))?;
-
-        response
-            .await
-            .map_err(|_| Status::internal("Failed to receive response"))?;
-
+        let redemption = ContactShareRedemptionRequest {
+            code: inner.challenge.into(),
+            peer: inner.peer_id.into(),
+            share_own_contact: inner.share_own_contact,
+        };
+        self.brain_round_trip(redemption, ClientAction::UseContactShareChallenge)
+            .await?;
         Ok(Response::new(UseContactShareChallengeResponse {}))
+    }
+
+    async fn is_peer_reachable(
+        &self,
+        request: Request<IsPeerReachableRequest>,
+    ) -> Result<Response<IsPeerReachableResponse>, Status> {
+        let reachable = self
+            .brain_round_trip(request.into_inner().peer_id.into(), ClientAction::ProbePeer)
+            .await?;
+        Ok(Response::new(IsPeerReachableResponse { reachable }))
+    }
+
+    async fn accept_contact_share_offer(
+        &self,
+        request: Request<AcceptContactShareOfferRequest>,
+    ) -> Result<Response<AcceptContactShareOfferResponse>, Status> {
+        let inner = request.into_inner();
+        let acceptance = ContactShareOfferAcceptance {
+            offer: decode_offer(inner.offer)?,
+            user_edited_name: inner.user_edited_name,
+        };
+        self.ask_brain(acceptance, ClientAction::AcceptContactShareOffer)
+            .await?;
+        Ok(Response::new(AcceptContactShareOfferResponse {}))
     }
 
     async fn backup_data(
@@ -1769,45 +1602,34 @@ impl NodeStatusService for ApiServer {
         &self,
         _request: Request<GetNodeStatusRequest>,
     ) -> Result<Response<GetNodeStatusResponse>, Status> {
-        let (request, receiver) = BrainRequest::with_receiver(());
-        self.action_sender
-            .send(BrainAction::Client(ClientAction::GetNodeStatus(request)))
-            .await
-            .map_err(|_| Status::internal("Failed to request node status"))?;
-        match receiver
-            .await
-            .map_err(|_| Status::internal("Failed to get node status"))?
-            .as_ref()
-        {
-            Err(e) => Err(Status::internal(e.to_string())),
-            Ok(node_info) => Ok(Response::new(GetNodeStatusResponse {
-                status: Some(NodeStatus {
-                    state: State::Running.into(),  // need to track, assume running for now
-                    error_message: "".to_string(), // leave empty for now
-                    info: Some(NodeInfo {
-                        peer_id: node_info.peer_id.to_string(),
-                        multiaddrs: node_info.external_addresses.clone(),
-                        version: "0.0.1_rust".to_string(), // need to obtain from build process
-                        metadata: Default::default(),      // leave empty for now
-                        start_timestamp: node_info.start_timestamp as _,
-                    }),
-                    stats: Some(NodeStats {
-                        uptime_seconds: 0, // uneccesary, need to update protobuf spec
-                        connected_peers: node_info.connected_peers as _, // need to get from node info
-                        known_peers: 0,         // uncertain what this should mean
-                        bandwidth_in_bytes: 0,  // not needed for now
-                        bandwidth_out_bytes: 0, // not needed for now
-                        cpu_usage: 0.,          // not needed for now
-                        memory_usage_bytes: 0,  // not needed for now
-                    }),
-                    // get current time
-                    timestamp: SystemTime::now()
-                        .duration_since(SystemTime::UNIX_EPOCH)
-                        .map(|duration| duration.as_millis() as _)
-                        .unwrap_or(0),
+        let node_info = self.ask_brain((), ClientAction::GetNodeStatus).await?;
+        Ok(Response::new(GetNodeStatusResponse {
+            status: Some(NodeStatus {
+                state: State::Running.into(),  // need to track, assume running for now
+                error_message: "".to_string(), // leave empty for now
+                info: Some(NodeInfo {
+                    peer_id: node_info.peer_id.to_string(),
+                    multiaddrs: node_info.external_addresses.clone(),
+                    version: "0.0.1_rust".to_string(), // need to obtain from build process
+                    metadata: Default::default(),      // leave empty for now
+                    start_timestamp: node_info.start_timestamp as _,
                 }),
-            })),
-        }
+                stats: Some(NodeStats {
+                    uptime_seconds: 0, // uneccesary, need to update protobuf spec
+                    connected_peers: node_info.connected_peers as _, // need to get from node info
+                    known_peers: 0,    // uncertain what this should mean
+                    bandwidth_in_bytes: 0, // not needed for now
+                    bandwidth_out_bytes: 0, // not needed for now
+                    cpu_usage: 0.,     // not needed for now
+                    memory_usage_bytes: 0, // not needed for now
+                }),
+                // get current time
+                timestamp: SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .map(|duration| duration.as_millis() as _)
+                    .unwrap_or(0),
+            }),
+        }))
     }
 
     async fn health_check(
@@ -2224,6 +2046,20 @@ impl FileRequestService for MockRunnableFilerequestServer {
         &self,
         _request: Request<UseContactShareChallengeRequest>,
     ) -> Result<Response<UseContactShareChallengeResponse>, Status> {
+        todo!("Mock don't do nothing")
+    }
+
+    async fn accept_contact_share_offer(
+        &self,
+        _request: Request<AcceptContactShareOfferRequest>,
+    ) -> Result<Response<AcceptContactShareOfferResponse>, Status> {
+        todo!("Mock don't do nothing")
+    }
+
+    async fn is_peer_reachable(
+        &self,
+        _request: Request<IsPeerReachableRequest>,
+    ) -> Result<Response<IsPeerReachableResponse>, Status> {
         todo!("Mock don't do nothing")
     }
 

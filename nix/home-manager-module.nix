@@ -50,7 +50,6 @@ in
     systemd.user.services.fyles-daemon = {
       Unit.Description = "Fyles daemon";
       Service = {
-        ExecStartPre = "${cfg.package}/libexec/fyles/wait-for-dns";
         ExecStart = lib.getExe' cfg.package "fyles-daemon-start";
         Restart = "on-failure";
         RestartSec = 5;

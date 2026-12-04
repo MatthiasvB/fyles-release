@@ -23,7 +23,7 @@ use super::domain_models::{
 };
 use crate::library::wire::api::TransferDataProto;
 use crate::{
-    core::brain::types::SignedContactShare,
+    core::brain::types::{ContactShareChallenge, ContactShareOffer, SignedContactShare},
     core::domain_models::{
         Contact, ContactId, ContactIdParseError, DisplayContact, FylesId, PeerIdWrapper,
         SelfContact, SelfContactInvite,
@@ -32,9 +32,9 @@ use crate::{
     core::license::evaluate::Entitlements,
     library::wire::api::{
         self, AccessProto, BackupDataResponse, ContactKeysProto, ContactPrivateKeysProto,
-        ContactProto, ContactPublicKeysProto, ContactRemoved,
-        ContactShareRejected as ContactShareRejectedProto, ContactUpserted, ContactsChanged,
-        CreateRemoteFileRequestProto, EntitlementProto, EntitlementsChanged,
+        ContactProto, ContactPublicKeysProto, ContactRemoved, ContactShareCodeRedeemed,
+        ContactShareOfferProto, ContactShareRejected as ContactShareRejectedProto, ContactUpserted,
+        ContactsChanged, CreateRemoteFileRequestProto, EntitlementProto, EntitlementsChanged,
         EvaluateBackupPasswordResponse, FileRequestProto, FilerequestRemoved, FilerequestUpserted,
         GetBackupPasswordStatusResponse, GetEntitlementStatusResponse, GetListenStatusResponse,
         LicenseCheckNotDue, LicenseHttpRequest, ListenFailureProto, ListenStarting,
@@ -657,6 +657,26 @@ impl TryFrom<SelfContactPublicProto> for SignedContactShare {
     }
 }
 
+impl TryFrom<ContactShareOffer> for ContactShareOfferProto {
+    type Error = bincode::error::EncodeError;
+    fn try_from(offer: ContactShareOffer) -> Result<Self, Self::Error> {
+        Ok(ContactShareOfferProto {
+            share: Some(offer.share.try_into()?),
+            peer_id: offer.peer.0,
+        })
+    }
+}
+
+pub(crate) fn decode_offer(
+    proto: Option<ContactShareOfferProto>,
+) -> Result<ContactShareOffer, Status> {
+    let proto = proto.ok_or(Status::invalid_argument("Missing offer"))?;
+    Ok(ContactShareOffer {
+        share: decode_share(proto.share)?,
+        peer: PeerIdWrapper(proto.peer_id),
+    })
+}
+
 pub(crate) fn decode_share(
     proto: Option<SelfContactPublicProto>,
 ) -> Result<SignedContactShare, Status> {
@@ -692,10 +712,31 @@ impl ServerMessage {
         }
     }
 
-    pub fn contact_share_accepted_over_network() -> Self {
+    pub fn contact_share_accepted_over_network(own_contact_dropped: bool) -> Self {
         ServerMessage {
             message: Some(server_message::Message::ReceivedContactShareOverNetwork(
-                ReceivedContactShareOverNetwork {},
+                ReceivedContactShareOverNetwork {
+                    own_contact_dropped,
+                },
+            )),
+        }
+    }
+
+    pub fn contact_share_code_redeemed(
+        code: &ContactShareChallenge,
+        offer: Option<ContactShareOffer>,
+    ) -> Self {
+        let offer = offer.and_then(|offer| {
+            ContactShareOfferProto::try_from(offer)
+                .inspect_err(|e| error!(?e, "Could not encode the scanner's contact share"))
+                .ok()
+        });
+        ServerMessage {
+            message: Some(server_message::Message::ContactShareCodeRedeemed(
+                ContactShareCodeRedeemed {
+                    code: code.0.clone(),
+                    offer,
+                },
             )),
         }
     }

@@ -10,7 +10,8 @@ A session authenticates the peer only if its keys were known when the session wa
 a contact is added through a share code redeemed over the network, the redeemer knows the peer and
 discards the session it redeemed the code over. The sharer's next request on its own copy is
 answered `MissingSession`, and it establishes a new session, which authenticates what each side
-knows by then.
+knows by then. When the sharer accepts the redeemer's contact that came with the code, it discards
+its copy as well.
 
 Every other way a contact arrives leaves the old session in place, and the share code leaves a short
 gap of its own. Requests on such a session carry no authenticated contact, so a private file request
@@ -40,4 +41,19 @@ Each case needs the stale session to be used inside that window.
 already carries the peer's signature over its transcript, under the contact ID it claims. If the
 session kept that signature, adding a contact by any path could verify it against the new keys and
 mark the session as authenticating that contact. That would also make discarding the session after
-a share code unnecessary, and with it the failed first request it costs the sharer.
+a share code unnecessary, on both sides, and with it the failed first request it costs the sharer.
+
+## Android 8 and 9 resolve no hostnames
+
+The internet node resolves hostnames through Android's system resolver (`android_res_nquery`),
+which follows network changes, Private DNS and VPNs. Apps can call it only from Android 10. The app
+supports Android 8 and later, so on Android 8 and 9 every DNS lookup fails.
+
+**What it breaks:** Internet mode cannot reach bootnodes given as hostnames, which are five of the
+seven defaults and any the user enters that way. It still bootstraps through the two bootnodes given
+as IP addresses, and DHT records, contacts and relays need no DNS. Local transfers are unaffected.
+Internet mode is more brittle on these devices, not off.
+
+**What a fix would take:** a fallback resolver for Android 8 and 9, such as a fixed public DNS
+server, which is what the app used on Android before. It would not follow Private DNS or VPNs, and
+it sends every lookup to that server's operator.

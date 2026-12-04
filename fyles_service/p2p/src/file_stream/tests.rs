@@ -112,6 +112,34 @@ async fn a_whole_file_arrives_intact() {
     assert!(read(&part) == bytes);
 }
 
+/// `/dev/full` refuses every write with `ENOSPC`, as a full disk does.
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn a_full_disk_fails_the_attempt_and_tells_the_sender() {
+    let dir = TempDir::new().unwrap();
+    let bytes = content(4 * STREAM_FRAME_PAYLOAD, 9);
+    let (_, source) = source_file(&dir, &bytes).await;
+    let full = OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .await
+        .unwrap();
+    let mut receiving = ReceivingFile::starting(full, bytes.len() as u64);
+    let grant = AttemptGrant::mint();
+    let (a, b) = pipe();
+
+    let (outcome, exit) = tokio::join!(
+        send(a, &grant, source, 0),
+        receive_all(b, &grant, &mut receiving)
+    );
+
+    assert_eq!(exit, ReceiveExit::Unfinished(Unfinished::IoError));
+    assert!(
+        matches!(outcome, AttemptOutcome::ReceiverFailed(Failure::Internal)),
+        "{outcome:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_resumed_file_arrives_intact() {
     let dir = TempDir::new().unwrap();

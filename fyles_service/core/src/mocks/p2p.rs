@@ -11,7 +11,7 @@ use crate::core::sync::DocKind;
 
 use crate::{
     core::{
-        brain::types::{ContactShareChallenge, SelfContactInviteChallenge},
+        brain::types::{ContactShareChallenge, SelfContactInviteChallenge, SignedContactShare},
         domain_models::{ContactId, FylesId, PeerIdWrapper},
         listen::{ListenFailure, ListenPort},
         p2p::{FileToSend, NetworkNode, NodeConfig, NodeStatusInfo, P2pError, P2pResult, Runnable},
@@ -41,9 +41,17 @@ pub struct MockP2pNode {
     /// Every sync frame the brain handed to the network, in order.
     sync_messages: Arc<Mutex<VecDeque<(PeerIdWrapper, SyncRequest)>>>,
     restarts: Arc<Mutex<Vec<NodeConfig>>>,
+    contact_share_redemptions: Arc<Mutex<Vec<ContactShareRedemptionCall>>>,
+    discarded_sessions: Arc<Mutex<Vec<PeerIdWrapper>>>,
     listen_outcome: Arc<Mutex<ListenOutcome>>,
     listen_calls: Arc<Mutex<Vec<ListenPort>>>,
 }
+
+type ContactShareRedemptionCall = (
+    ContactShareChallenge,
+    Option<SignedContactShare>,
+    PeerIdWrapper,
+);
 
 type ListenOutcome = Box<dyn FnMut(ListenPort) -> Result<(), ListenFailure> + Send>;
 
@@ -59,6 +67,8 @@ impl MockP2pNode {
             sweep_calls: Arc::new(Mutex::new(0)),
             sync_messages: Arc::new(Mutex::new(VecDeque::new())),
             restarts: Arc::new(Mutex::new(Vec::new())),
+            contact_share_redemptions: Arc::new(Mutex::new(Vec::new())),
+            discarded_sessions: Arc::new(Mutex::new(Vec::new())),
             listen_outcome: Arc::new(Mutex::new(Box::new(|_| Ok(())))),
             listen_calls: Arc::new(Mutex::new(Vec::new())),
         }
@@ -97,6 +107,14 @@ impl MockP2pNode {
 
     pub fn restarts(&self) -> Vec<NodeConfig> {
         self.restarts.lock().unwrap().clone()
+    }
+
+    pub fn contact_share_redemptions(&self) -> Vec<ContactShareRedemptionCall> {
+        self.contact_share_redemptions.lock().unwrap().clone()
+    }
+
+    pub fn discarded_sessions(&self) -> Vec<PeerIdWrapper> {
+        self.discarded_sessions.lock().unwrap().clone()
     }
 
     async fn maybe_delay(&self) {
@@ -209,8 +227,16 @@ impl NetworkNode for MockP2pNode {
         // Convenience function which the mock doesn't currently support
     }
 
-    async fn use_contact_share_challenge(&self, _: ContactShareChallenge, _: PeerIdWrapper) -> () {
-        // Convenience function which the mock doesn't currently support
+    async fn use_contact_share_challenge(
+        &self,
+        share_code: ContactShareChallenge,
+        own_share: Option<SignedContactShare>,
+        peer: PeerIdWrapper,
+    ) -> () {
+        self.contact_share_redemptions
+            .lock()
+            .unwrap()
+            .push((share_code, own_share, peer));
     }
 
     async fn send_sync_message(&self, peer: PeerIdWrapper, wire: SyncRequest) {
@@ -221,7 +247,13 @@ impl NetworkNode for MockP2pNode {
         // The mock performs no networking.
     }
 
-    async fn discard_session(&self, _: PeerIdWrapper) {}
+    async fn probe_peer(&self, _: PeerIdWrapper) -> bool {
+        false
+    }
+
+    async fn discard_session(&self, peer: PeerIdWrapper) {
+        self.discarded_sessions.lock().unwrap().push(peer);
+    }
 
     async fn restart(&self, config: NodeConfig) {
         self.restarts.lock().unwrap().push(config);

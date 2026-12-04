@@ -12,6 +12,7 @@ use fyles_core::core::brain::action_p2p::NetworkNodeAction;
 use fyles_core::core::brain::types::{PubkeyFetchResponse, SignedContactShare};
 use fyles_core::core::domain_models::{ContactId, SelfContact};
 use fyles_core::core::sync::SyncResponse;
+use fyles_core::library::util::util::TimeoutLock;
 use libp2p::PeerId;
 use libp2p::request_response::OutboundFailure;
 use std::sync::Arc;
@@ -281,11 +282,17 @@ impl<T: FileTracker, S: LocalNetworkSwarm> ResponseReceiver<SignedContactShare>
         response: SignedContactShare,
     ) {
         trace!("Received contact share response from {node_id:?}");
+        let own_contact_dropped = self
+            .own_contact_dropped_for
+            .timeout_lock()
+            .await
+            .remove(&node_id);
         self.brain_action_sender
             .send(BrainAction::NetworkNode(
                 NetworkNodeAction::ContactShareReceived {
                     share: response,
                     from: node_id.wrap(),
+                    own_contact_dropped,
                 },
             ))
             .await
@@ -304,5 +311,9 @@ impl<T: FileTracker, S: LocalNetworkSwarm> ResponseReceiver<SignedContactShare>
         >,
     ) {
         warn!(peer=?node_id, ?error, "Error receiving contact share response");
+        self.own_contact_dropped_for
+            .timeout_lock()
+            .await
+            .remove(&node_id);
     }
 }

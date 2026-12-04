@@ -4,7 +4,7 @@ use crypto::{ContactKeys, ContactPublicKeys};
 use crate::{
     core::{
         brain::types::{
-            ContactShareChallenge, PubkeyFetchResponse, SelfContactInviteChallenge,
+            ContactShareRedemptionReceived, PubkeyFetchResponse, SelfContactInviteChallenge,
             SignedContactShare,
         },
         domain_models::{ContactId, FylesId, SelfContact},
@@ -128,10 +128,14 @@ pub enum NetworkNodeAction {
     AnsweredSelfContactInvite,
     RejectedSelfContactInvite,
     SelfContactInviteGotRejected,
-    ValidateContactShareChallenge(BrainRequest<ContactShareChallenge, Option<SignedContactShare>>),
+    ValidateContactShareChallenge(
+        BrainRequest<ContactShareRedemptionReceived, Option<SignedContactShare>>,
+    ),
     ContactShareReceived {
         share: SignedContactShare,
         from: PeerIdWrapper,
+        /// The sharer predates contact share v2, so the contact we chose to send never reached it.
+        own_contact_dropped: bool,
     },
     AnsweredContactShare,
     RejectedContactShare,

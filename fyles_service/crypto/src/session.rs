@@ -7,7 +7,8 @@ use ml_kem::{
     Ciphertext, Decapsulate, DecapsulationKey, Encapsulate, EncapsulationKey, Kem, Key, KeyExport,
     MlKem1024,
 };
-use rand_core::OsRng;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use thiserror::Error;
@@ -21,7 +22,7 @@ use crate::rolling_nonce_window::{
     new_nonce_generator_validator_for_session_responder,
 };
 use crate::signed::{SignError, SignatureVerificationError, Signed};
-use crate::{ContactId, ContactPrivateKeys, ContactPublicKeys, Dencryptor};
+use crate::{ContactId, ContactPrivateKeys, ContactPublicKeys, Dencryptor, X25519PublicKey};
 
 /// HKDF `info`, to domain-separate the session key from any other derivation off the same secrets.
 const SESSION_KDF_INFO: &[u8] = b"fyles-session-chacha20poly1305-key";
@@ -51,7 +52,7 @@ pub struct SessionInitiatorPrivateKeys {
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct SessionInitiatorPublicKeys {
     /// diffie-hellman public key
-    x25519: PublicKey,
+    x25519: X25519PublicKey,
     // needs a wrapper because othewise Serialize can't be implemented
     pq_encryption: PqEncryptionPublicKeyWrapper,
 }
@@ -70,7 +71,7 @@ impl From<EncapsulationKey<MlKem1024>> for PqEncryptionPublicKeyWrapper {
 
 impl SessionInitiatorPublicKeys {
     fn to_shared_secrets_and_response(&self) -> (SessionSecrets, Box<KeyExchangeResponseMessage>) {
-        let responder_x25519_secret = EphemeralSecret::random_from_rng(OsRng);
+        let responder_x25519_secret = EphemeralSecret::random_from_rng(&mut UnwrapErr(SysRng));
         let responder_x25519_public = PublicKey::from(&responder_x25519_secret);
         let x25519_shared_secret = responder_x25519_secret.diffie_hellman(&self.x25519);
         let (pq_encryption_ciphertext, pq_encryption_shared_secret) =
@@ -81,7 +82,7 @@ impl SessionInitiatorPublicKeys {
         };
         let response_message = Box::new(KeyExchangeResponseMessage {
             pq_encryption_ciphertext: pq_encryption_ciphertext.into(),
-            x25519_public: responder_x25519_public,
+            x25519_public: responder_x25519_public.into(),
         });
         (responder_shared_secrets, response_message)
     }
@@ -96,9 +97,9 @@ impl Default for SessionInitiatorSecrets {
 impl SessionInitiatorSecrets {
     pub fn new() -> Self {
         let (pq_encryption_secret, pq_encryption_public) = MlKem1024::generate_keypair();
-        let x25519 = EphemeralSecret::random_from_rng(OsRng);
+        let x25519 = EphemeralSecret::random_from_rng(&mut UnwrapErr(SysRng));
         let public = SessionInitiatorPublicKeys {
-            x25519: PublicKey::from(&x25519),
+            x25519: PublicKey::from(&x25519).into(),
             pq_encryption: pq_encryption_public.into(),
         };
         let private = SessionInitiatorPrivateKeys {
@@ -242,7 +243,7 @@ pub enum SessionFromRequestError {
 #[derive(Serialize, Deserialize, Debug)]
 pub struct KeyExchangeResponseMessage {
     pq_encryption_ciphertext: PqEncryptionCiphertextWrapper,
-    x25519_public: PublicKey,
+    x25519_public: X25519PublicKey,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

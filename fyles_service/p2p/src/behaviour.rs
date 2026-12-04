@@ -1,8 +1,3 @@
-#![expect(
-    unreachable_code,
-    reason = "NetworkBehaviour derive forwards libp2p_stream's Infallible handler events"
-)]
-
 use crypto::Encrypted;
 use libp2p::identity::Keypair;
 use libp2p::swarm::NetworkBehaviour;
@@ -11,15 +6,17 @@ use request_response::ProtocolSupport;
 use serde::{Deserialize, Serialize};
 
 use fyles_core::core::brain::types::{
-    ContactShareChallenge, PubkeyFetchRequest, PubkeyFetchResponse, SelfContactInviteChallenge,
-    SignedContactShare,
+    ContactShareChallenge, ContactShareRedemption, PubkeyFetchRequest, PubkeyFetchResponse,
+    SelfContactInviteChallenge, SignedContactShare,
 };
 use fyles_core::core::domain_models::SelfContact;
 use fyles_core::core::sync::{SyncRequest, SyncResponse};
 
 #[cfg(test)]
 use crate::constants::BEHAVIOUR_REQUEST_TIMEOUT;
-use crate::constants::{FILE_PUSH_V2_PROTOCOL, SESSION_ESTABLISHMENT_PROTOCOL};
+use crate::constants::{
+    CONTACT_SHARE_V2_PROTOCOL, FILE_PUSH_V2_PROTOCOL, SESSION_ESTABLISHMENT_PROTOCOL,
+};
 use crate::sessions::ResponderSessionEstablishmentError;
 use crate::types::{FileRequest, FileRequestV2, FileResponse, FileResponseV2};
 use crypto::session::{
@@ -39,6 +36,7 @@ pub struct CoreBehaviour {
     pub file_stream: libp2p_stream::Behaviour,
     pub self_contact_invite: SelfContactInviteBehaviour,
     pub contact_share: ContactShareBehaviour,
+    pub contact_share_v2: ContactShareV2Behaviour,
     pub session_establishment: SessionEstablishmentBehaviour,
     pub sync: SyncBehaviour,
     pub pubkey_fetch: PubkeyFetchBehaviour,
@@ -61,6 +59,11 @@ pub type SelfContactInviteBehaviour = request_response::cbor::Behaviour<
 
 pub type ContactShareBehaviour = request_response::cbor::Behaviour<
     Encrypted<ContactShareChallenge>,
+    Result<Encrypted<SignedContactShare>, SessionErrorResponse>,
+>;
+
+pub type ContactShareV2Behaviour = request_response::cbor::Behaviour<
+    Encrypted<ContactShareRedemption>,
     Result<Encrypted<SignedContactShare>, SessionErrorResponse>,
 >;
 
@@ -135,6 +138,13 @@ impl CoreBehaviour {
                 )],
                 request_response_config.clone(),
             ),
+            contact_share_v2: request_response::cbor::Behaviour::new(
+                [(
+                    StreamProtocol::new(CONTACT_SHARE_V2_PROTOCOL),
+                    ProtocolSupport::Full,
+                )],
+                request_response_config.clone(),
+            ),
             session_establishment: request_response::cbor::Behaviour::new(
                 [(
                     StreamProtocol::new(SESSION_ESTABLISHMENT_PROTOCOL),
@@ -174,6 +184,18 @@ impl LocalNetworkBehaviour {
     pub fn chunks_only(key: &Keypair) -> Self {
         let mut behaviour = Self::new(key);
         behaviour.core.filerequest_v2 = request_response::cbor::Behaviour::new(
+            std::iter::empty(),
+            request_response::Config::default().with_request_timeout(BEHAVIOUR_REQUEST_TIMEOUT),
+        );
+        behaviour
+    }
+
+    /// A node from before contact share v2: it neither offers nor answers
+    /// `/fyles/contact-invite/0.2.0`.
+    #[cfg(test)]
+    pub fn contact_share_v1_only(key: &Keypair) -> Self {
+        let mut behaviour = Self::new(key);
+        behaviour.core.contact_share_v2 = request_response::cbor::Behaviour::new(
             std::iter::empty(),
             request_response::Config::default().with_request_timeout(BEHAVIOUR_REQUEST_TIMEOUT),
         );

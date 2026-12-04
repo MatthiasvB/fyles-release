@@ -15,6 +15,7 @@ subtle = { workspace = true }
 x25519-dalek = { workspace = true, features = ["serde", "static_secrets"] }
 ed25519-dalek = { workspace = true, features = ["serde", "rand_core"] }
 hkdf = { workspace = true }
+rand.workspace = true
 rand_core.workspace = true
 serde = { workspace = true }
 sha2 = { workspace = true }

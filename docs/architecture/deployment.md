@@ -108,14 +108,23 @@ daemon's output to `~/Library/Logs/Fyles/daemon.{out,err}.log`. A shared path su
 belong to whichever user wrote it first, and `launchd` would then fail to start every other user's
 agent. Requires Developer ID signing + notarization and running from `/Applications`.
 
-See **[macOS daemon autostart setup](../macos-autostart-setup.md)** for the full architecture, build
-phases, signing/notarization, and verification steps.
+See **[macOS daemon autostart setup](../macos-autostart-setup.md)** for the full architecture and
+signing constraints, and the release playbook (`RELEASE.md` in the monorepo) for building and notarizing.
 
 ### 3.5 Windows Installer
 
 The installer is per-user (`PrivilegesRequired=lowest`, installed under `%LOCALAPPDATA%`), and the
 daemon autostarts from the user's `HKCU\...\Run` key. Stopping the daemon on upgrade or uninstall
 filters `taskkill` by the current user, so another signed-in user's daemon keeps running.
+
+`release/windows.py` builds it ([ADR 0014](adr/0014-one-release-for-every-platform.md)): the
+Flutter bundle and the internet daemon, staged as `fyles-daemon.exe`, go to
+`fyles/build/release/v<version>/stage/windows/`, and Inno Setup packs that into
+`fyles-<version>-windows-x86_64-setup.exe`. `FylesInstaller.iss` reads both the staging folder and
+`AppVersion` from `ISCC /D` defines, so `fyles/pubspec.yaml` is the only place the version is
+written and compiling the script by hand fails rather than stamping a stale one.
+
+The installer is not code-signed, so SmartScreen warns on first run.
 
 ### 3.6 Windows Subsystem
 
@@ -326,14 +335,10 @@ queue: left to their defaults the battery broadcast arrives on the main thread a
 callback on ConnectivityManager's own looper, each writing one field of a pair and reading the
 other, so a push could carry a stale half or land after a newer one.
 
-**Data Saver meters the link.** `getRestrictBackgroundStatus() == RESTRICT_BACKGROUND_STATUS_ENABLED`
-forces the metered reading whatever `NET_CAPABILITY_NOT_METERED` says, watched through
-`ACTION_RESTRICT_BACKGROUND_CHANGED`. Reprovides are background traffic, and this is Android's way
-of saying it would rather not carry them — the same concept as Windows'
-`BackgroundDataUsageRestricted` and Apple's `isConstrained`. It is applied where the code is
-computed rather than folded into the reading, because it is a property of the policy and not of the
-link. Android only applies Data Saver on metered networks, so it rarely changes the verdict on its
-own.
+**The cost is the link's capability alone.** Data Saver and the app's own "Background data" toggle
+are not read. Both restrict background traffic on metered networks only, so on a metered link they
+add nothing and on an unmetered one they would report a cost Android does not apply. See
+[ADR-0015](adr/0015-android-cost-is-the-link-capability.md).
 
 `onLost` reports `absent` only for the network the reporter currently holds. A handover that
 announces the new default before dropping the old one would otherwise leave the reading stuck on
@@ -366,15 +371,7 @@ Listing crosses the JNI boundary as typed Java objects: `listPartialFiles()` ret
 
 ### 4.6 Release Signing
 
-Every build type (debug, profile and release) is signed with the keystore named in `fyles/android/key.properties`. Android refuses an update whose signature differs from the installed app, and `flutter run` answers that by uninstalling, which wipes the app's data. One key for all build types lets a device switch between debug and release builds and keep its data. Both that file and the keystore are gitignored and stay on the release machine.
-
-```properties
-storeFile=../fyles-key.jks
-keyAlias=fyles-key
-storePassword=…
-```
-
-`storeFile` is relative to `fyles/android/`. The keystore is PKCS12, which keeps the key under the store password, so there is no separate key password. Without `key.properties` every build falls back to the debug key and the build output says so. Google Play rejects such a bundle. A `key.properties` that lacks one of the three entries fails the build.
+Every build type (debug, profile and release) is signed with the keystore named in `fyles/android/key.properties`. Android refuses an update whose signature differs from the installed app, and `flutter run` answers that by uninstalling, which wipes the app's data. One key for all build types lets a device switch between debug and release builds and keep its data. Without `key.properties` every build falls back to the debug key and the build output says so. Google Play rejects such a bundle. Setting up the file is described in the release playbook, `RELEASE.md` in the monorepo.
 
 ### 4.7 Release APKs
 
@@ -491,10 +488,10 @@ therefore `isExpensive`, is also unreachable. Both need a real device.
 | `build.sh` | Orchestrates full build: server + Flutter for current or specified platform |
 | `server_build.sh` | Builds backend binaries with cross-compilation support |
 | `fyles_service/build_android.sh` | Cross-compiles Rust for `aarch64-linux-android` |
-| `release/linux.py`, `release/android.py` | Build a release's assets into `fyles/build/release/v<version>/` ([ADR 0014](adr/0014-one-release-for-every-platform.md)) |
+| `release/linux.py`, `release/android.py`, `release/windows.py` | Build a release's assets into `fyles/build/release/v<version>/` ([ADR 0014](adr/0014-one-release-for-every-platform.md), steps in `RELEASE.md`) |
 | `c_ffi/build_ios.sh` | Builds iOS static library |
 | `c_ffi/build_full_ios.sh` | Full iOS build including universal binary creation |
-| `FylesInstaller.iss` | Inno Setup script for Windows installer |
+| `FylesInstaller.iss` | Inno Setup script that `release/windows.py` compiles |
 | `build_macos_installer.sh` | macOS `.pkg` installer builder |
 
 ### 6.2 Observability
@@ -518,4 +515,25 @@ Android SDK and the license-server image. `fyles_service/.envrc` loads it too (`
 
 `nix/rust.nix` holds the Rust toolchain pin and native tooling on its own, because a second flake
 imports it: `public-flake.nix` is the trimmed dev-shell flake that `tools/export-public` emits as
-the source-available export's `flake.nix` (see `fyles_service/EXPORT.md`).
+the source-available export's `flake.nix` (see "The public export" in `RELEASE.md`).
+
+### 6.4 Release Profile
+
+The release profile in `fyles_service/Cargo.toml` optimizes for size (`opt-level = "z"`), with
+exceptions where speed matters. `argon2` and `blake2` derive the backup key. The others carry every
+transfer and every session:
+- the file stream's ChaCha20-Poly1305: `chacha20` and `poly1305`, and `crypto`, where the generic
+  cipher code is instantiated;
+- the handshake: `ml-kem`, `ml-dsa`, `module-lattice`, `keccak` and `sha3` for the post-quantum
+  half, `curve25519-dalek` and `sha2` for the classical one.
+
+Measured on x86_64 in November 2026, this set brought the file stream from 261 to about 1450 MiB/s
+and a session handshake from 9.5 to 2.3 ms, the same as optimizing everything for speed. The daemon
+grew by 91 KB, to 15.1 MB. Optimizing everything for speed grows it by 9.2 MB instead. An override on
+a wrapper alone, such as `chacha20poly1305`, changes little, because the work happens in the crates
+it wraps and where its generic code is instantiated.
+
+The transports need no override. Noise (through `snow`) and QUIC (through `rustls`) encrypt with
+`ring`, whose ciphers are assembly. At `"z"` it seals 1200-byte packets at about 1780 MiB/s with
+ChaCha20-Poly1305 and 6860 MiB/s with AES-128-GCM, and `opt-level = 3` changed that by 0 and 5 %.
+
